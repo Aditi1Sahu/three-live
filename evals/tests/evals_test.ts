@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {execFileSync} from 'child_process';
 import * as fs from 'fs';
+import {createRequire} from 'module';
 import * as os from 'os';
 import * as path from 'path';
 import * as zlib from 'zlib';
@@ -56,6 +58,48 @@ function runEvalsHarnessTests(): void {
       opts.compare?.join(',') === 'vanilla,guided',
     'parseCliArgs parses --arm, --render, --judge, --repair, --ids, --limit, and --compare',
   );
+
+  // A previous run cached both scripts. Prompt order and filename order differ.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'three-live-selection-'));
+  try {
+    const prompts = path.join(root, 'evals', 'prompts');
+    const scripts = path.join(root, 'evals', 'scripts', 'vanilla');
+    fs.mkdirSync(prompts, {recursive: true});
+    fs.mkdirSync(scripts, {recursive: true});
+    const entries = ['cad_01', 'anim_01'].map((id) => ({id, category: 'test', title: id}));
+    fs.writeFileSync(path.join(prompts, 'prompts_100.json'), JSON.stringify(entries));
+    for (const {id} of entries) {
+      fs.writeFileSync(path.join(scripts, `${id}.js`), '// cached script');
+    }
+    // Use Node as the CLI so "validate --json <path>" runs this local stub.
+    fs.writeFileSync(path.join(root, 'validate'), 'console.log(JSON.stringify({valid: false}))');
+    // Node 20 cannot execute TypeScript directly. Keep esbuild out of the test bundle.
+    const esbuild = createRequire(path.join(ROOT_DIR, 'package.json'))('esbuild');
+    const cliPath = path.join(root, 'run_evals.cjs');
+    esbuild.buildSync({
+      entryPoints: [path.join(ROOT_DIR, 'evals', 'run_evals.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile: cliPath,
+    });
+    execFileSync(
+      process.execPath,
+      [cliPath, '--generate', '--cmd=unused', '--limit=1'],
+      {
+        cwd: root,
+        env: {...process.env, THREE_LIVE_ROOT_DIR: root, THREE_LIVE_CLI_BIN: process.execPath},
+      },
+    );
+    const file = path.join(root, 'evals', 'results', 'summary_vanilla.json');
+    const {items} = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert(
+      items.length === 1 && items[0].id === 'cad_01',
+      '--generate --limit evaluates the selected prompt even when another cached file sorts first',
+    );
+  } finally {
+    fs.rmSync(root, {recursive: true, force: true});
+  }
 
   // 2. Markdown Code Fence Extraction
   const rawMd = [
