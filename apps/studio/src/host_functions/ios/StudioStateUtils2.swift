@@ -213,6 +213,13 @@ extension StudioHostRuntime {
     s.setState(key: "viewAmbientOcclusionIntensity", value: "")
     s.setState(key: "viewAmbientOcclusionRadius", value: "")
     s.setState(key: "viewAmbientOcclusionQuality", value: "auto")
+    s.setState(key: "viewBloomThreshold", value: "")
+    s.setState(key: "viewBloomRadius", value: "")
+    s.setState(key: "viewDaylightLamps", value: "")
+    s.setState(key: "viewShadowMaps", value: "")
+    s.setState(key: "viewShadowMapSize", value: "")
+    s.setState(key: "viewMaxActiveLocalLights", value: "")
+    s.setState(key: "viewMaxLocalShadowLights", value: "")
     s.setState(key: "viewExposure", value: "1.0")
     s.setState(key: "viewExposureAuto", value: "false")
     s.setState(key: "viewExposureAttr", value: "1.0")
@@ -305,5 +312,67 @@ extension StudioHostRuntime {
     #else
       return nil
     #endif
+  }
+
+  func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {
+    let raw = rawArgsJson.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !raw.isEmpty, let obj = parseJsonObject(raw) { return obj }
+    var out: [String: Any] = [:]
+    for (k, v) in fallbackArgs { out[k] = v }
+    return out
+  }
+
+  func parseCallArgs(_ call: HostFunctionCall) -> [String: Any] {
+    parseCallArgsRaw(call.rawArgsJson, call.args)
+  }
+
+  func syncViewerCache(_ viewer: [String: Any]?) {
+    guard let viewer else {
+      lock.withLock {
+        lastViewerMood = ""
+        lastViewerSolar = nil
+        lastViewerExposure = nil
+        lastViewerConfigJson = nil
+      }
+      return
+    }
+    let viewerJson = stringifyJson(viewer)
+    let mood = jsonString(viewer["mood"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    let vSolar = (viewer["solar"] as? [String: Any]).flatMap { $0.isEmpty ? nil : $0 }
+    var snap: [String: Any] = [:]
+    if let expStr = viewer["exposure"] as? String,
+      expStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
+    {
+      snap["exposure"] = "auto"
+    } else if let exp = sidecarFiniteNumber(viewer["exposure"]) {
+      snap["exposure"] = max(0.0, exp)
+    }
+    for k in ["exposureMin", "exposureMax", "exposureSpeed"] {
+      if let bv = parsePositiveDecimalBound(viewer[k]) {
+        snap[k] = bv
+      }
+    }
+    let expSnap: [String: Any]? = snap.isEmpty ? nil : snap
+    lock.withLock {
+      lastViewerMood = mood
+      lastViewerSolar = vSolar
+      lastViewerExposure = expSnap
+      lastViewerConfigJson = viewerJson
+    }
+  }
+
+  func serializeDemosMeta(_ demos: [DemoScene]) -> [[String: Any]] {
+    demos.map { d in
+      [
+        "id": d.id,
+        "file": d.file,
+        "thumb": d.thumb,
+        "tag": d.tag,
+        "name": d.name,
+        "description": d.description,
+        "aliases": d.aliases,
+        "featured": d.featured,
+      ]
+    }
   }
 }
