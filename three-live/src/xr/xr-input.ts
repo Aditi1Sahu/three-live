@@ -637,14 +637,11 @@ export class XRInputManager {
     if (src?.targetRayMode !== 'screen' || this.isPinching.screen) return;
     const m = event.frame?.getPose?.(src.targetRaySpace, refSpace)?.transform?.matrix;
     if (!m) return;
-    const len = Math.hypot(m[8], m[9], m[10]) || 1;
-    const hit = raycastGpuMeshes(
-      viewer?.meshes || [],
-      viewer?.modelRootMatrix || null,
-      [m[12], m[13], m[14]],
-      [-m[8] / len, -m[9] / len, -m[10] / len],
-    );
-    if (hit) this.notifyMeshSelectPlugins(viewer, hit, [m[12], m[13], m[14]]);
+    const eye = extractPosition(m);
+    const dir = eye.map((_, k) => -m[8 + k]) as [number, number, number];
+    const hit = raycastGpuMeshes(viewer?.meshes || [], viewer?.modelRootMatrix || null, eye, dir);
+    if (hit) this.notifyMeshSelectPlugins(viewer, hit, eye);
+    else for (const p of registeredPlugins) p.onTapMiss?.(viewer, {touchEye: eye, dir});
   }
 
   /**
@@ -722,7 +719,7 @@ export class XRInputManager {
       normal: [0, 1, 0] as [number, number, number],
       screenX: 0,
       screenY: 0,
-      ...(touchEye ? {touchEye} : {}),
+      touchEye,
     };
     for (const plugin of registeredPlugins) {
       plugin.onMeshSelect?.(viewer, detail);
