@@ -21,6 +21,21 @@ limitations under the License.
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Three-Live — AI-Native 3D &amp; XR for Android, iOS, and Web</title>
   <link rel="icon" type="image/svg+xml" href="./assets/logo.svg">
+  <!-- Apply saved theme before page rendering -->
+  <script>
+    (() => {
+      try {
+        const savedTheme = localStorage.getItem('three-live-theme');
+        const theme = ['system', 'light', 'dark'].includes(savedTheme)
+          ? savedTheme
+          : 'system';
+
+        document.documentElement.dataset.theme = theme;
+      } catch {
+        document.documentElement.dataset.theme = 'system';
+      }
+    })();
+  </script>
   <style>
     :root {
       color-scheme: dark;
@@ -42,6 +57,40 @@ limitations under the License.
       --container: 1200px;
       --gutter: 24px;
       --slide-ms: 9200ms;
+    }
+
+    /* Light theme colors */
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #FAFAFA;
+      --surface: #FFFFFF;
+      --surface-hover: #F4F4F5;
+      --border: #E4E4E7;
+      --border-hover: #A1A1AA;
+      --text: #18181B;
+      --text-2: #52525B;
+      --text-muted: #6B6B74;
+      --cta-bg: #18181B;
+      --cta-bg-hover: #27272A;
+      --cta-fg: #FFFFFF;
+    }
+
+    /* Use light colors when the system preference is light */
+    @media (prefers-color-scheme: light) {
+      :root[data-theme="system"] {
+        color-scheme: light;
+        --bg: #FAFAFA;
+        --surface: #FFFFFF;
+        --surface-hover: #F4F4F5;
+        --border: #E4E4E7;
+        --border-hover: #A1A1AA;
+        --text: #18181B;
+        --text-2: #52525B;
+        --text-muted: #6B6B74;
+        --cta-bg: #18181B;
+        --cta-bg-hover: #27272A;
+        --cta-fg: #FFFFFF;
+      }
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -77,6 +126,22 @@ limitations under the License.
       text-decoration: none; font-size: 13px; font-weight: 500; white-space: nowrap;
     }
     .nav-link:hover { color: var(--text); background: var(--surface); }
+
+    .theme-select {
+      margin-left: 6px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      font: 500 13px/1.2 var(--font-sans);
+      cursor: pointer;
+    }
+
+    .theme-select:hover {
+      color: var(--text);
+      background: var(--surface);
+    }
 
     /* Page Shell & Asymmetric Split Hero */
     .page { max-width: var(--container); margin: 0 auto; padding: 28px var(--gutter) 0; }
@@ -280,6 +345,11 @@ limitations under the License.
         <a class="nav-link nav-optional" href="https://github.com/google/three-live/blob/main/docs/cookbook.md" target="_blank" rel="noopener">Cookbook</a>
         <a class="nav-link" href="./kits/index.html">Kits</a>
         <a class="nav-link" href="https://github.com/google/three-live" target="_blank" rel="noopener">GitHub</a>
+        <select id="themeSelect" class="theme-select" aria-label="Color theme">
+          <option value="system">System</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
       </nav>
     </div>
   </header>
@@ -508,6 +578,24 @@ limitations under the License.
 
       setActive(0, false);
       startAuto();
+    })();
+  </script>
+  <script>
+    (() => {
+      const themeSelect = document.getElementById('themeSelect');
+
+      themeSelect.value = document.documentElement.dataset.theme || 'system';
+
+      themeSelect.addEventListener('change', () => {
+        const theme = themeSelect.value;
+        document.documentElement.dataset.theme = theme;
+
+        try {
+          localStorage.setItem('three-live-theme', theme);
+        } catch {
+          // Theme still works until the page is refreshed.
+        }
+      });
     })();
   </script>
 </body>
