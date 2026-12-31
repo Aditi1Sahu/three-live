@@ -1714,6 +1714,7 @@ export class ThreeLiveElement extends BaseElement {
     return current;
   }
   private resizeObserver: ResizeObserver | null = null;
+  private windowResizeHandler: (() => void) | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
   private isInViewport = true;
@@ -1728,6 +1729,9 @@ export class ThreeLiveElement extends BaseElement {
   private evictedByPool = false;
   /** True while a WebXR session needs WebGL and the element normally uses WebGPU. */
   private xrNeedsWebGL = false;
+  /** True after an unexpected WebGPU `GPUDevice` loss so recovery stays on WebGL2. */
+  private webgpuFallbackToWebGL = false;
+  private webgpuRecovering = false;
   private contextLostSnapshot: ViewerSnapshot | null = null;
   private pendingRestoreSnapshot: ViewerSnapshot | null = null;
   private _poolClient?: WebGLContextClient;
@@ -2028,6 +2032,11 @@ export class ThreeLiveElement extends BaseElement {
     this.mutationObserver = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    if (this.windowResizeHandler && typeof window !== 'undefined') {
+      window.removeEventListener?.('resize', this.windowResizeHandler);
+      window.visualViewport?.removeEventListener?.('resize', this.windowResizeHandler);
+      this.windowResizeHandler = null;
+    }
     this.intersectionObserver?.disconnect();
     this.intersectionObserver = null;
     this.inViewportStrict = typeof IntersectionObserver === 'undefined';
@@ -2099,6 +2108,11 @@ export class ThreeLiveElement extends BaseElement {
             this.isModelLoaded = false;
             recordExtras(this, []);
             this.syncModelVisibility();
+            if (this.isLostWebGPUViewer()) {
+              this.handleWebGPUDeviceLost({reason: 'unknown'}, true);
+            } else {
+              this.viewer?.requestRender?.();
+            }
           }
         }
         this.syncSchema();
@@ -4113,6 +4127,10 @@ export class ThreeLiveElement extends BaseElement {
       await loadExtRenderer(this);
       return undefined;
     }
+    if (this.isLostWebGPUViewer()) {
+      this.handleWebGPUDeviceLost({reason: 'unknown'}, true);
+      current.signal.throwIfAborted();
+    }
     if (!this.viewer) {
       if (model !== this.currentModel) {
         this.clearRestoreSnapshots();
@@ -4389,6 +4407,8 @@ export class ThreeLiveElement extends BaseElement {
       if (!this.viewer) return;
       this.fireEvent('before-render');
       this.viewer.render?.();
+      current.signal.throwIfAborted();
+      if (!this.viewer) return glbData;
       this.isModelLoaded = true;
       this.scheduleInteractionPrompt();
       this.updateProgress(1);
@@ -5671,10 +5691,74 @@ export class ThreeLiveElement extends BaseElement {
     this.fireEvent('three-context-restored', {originalEvent});
   }
 
+  private isLostWebGPUViewer(): boolean {
+    const v = this.viewer as unknown as {backendType?: string; isContextLost?: () => boolean} | null;
+    return v?.backendType === 'webgpu' && Boolean(v.isContextLost?.());
+  }
+
+  private handleWebGPUDeviceLost(
+    info?: {reason?: string; message?: string},
+    skipReload = false,
+  ): void {
+    if (this.webgpuRecovering || this.evictedByPool || !this.isConnectedEl || !this.viewer) return;
+    const wasWebGPU = (this.viewer as unknown as {backendType?: string}).backendType === 'webgpu';
+    const alreadyFellBack = this.webgpuFallbackToWebGL;
+    this.webgpuRecovering = true;
+    let saved: ViewerSnapshot | null = null;
+    try {
+      const inFlight = getElPr5(this).lp;
+      saved = this.captureViewerSnapshot();
+      const model = skipReload ? null : inFlight ? (this.getAttr('src') || this.currentModel) : this.currentModel;
+      const limits = this.currentModelLimits;
+      this.fireEvent('three-context-lost', {originalEvent: info, reason: info?.reason, api: 'webgpu'});
+      if (wasWebGPU) this.webgpuFallbackToWebGL = true;
+      if (saved?.materials) {
+        (this.viewer as {detachMaterialEditResources?: (s: unknown) => void}).detachMaterialEditResources?.(saved.materials);
+      }
+      if (inFlight && !skipReload) this.beginLoad().abort();
+      const prevFactory = this.activeRendererFactory;
+      this.viewer.destroy?.();
+      this.viewer = this.activeRendererFactory = null;
+      this.isModelLoaded = false;
+      this.replaceCanvasForRehydration();
+
+      const nextFactory = this.resolveRendererFactory();
+      if (!this.isRevealed || (wasWebGPU && (alreadyFellBack || !nextFactory || nextFactory === prevFactory))) {
+        getWebGLContextBudgetManager().release(this.getPoolClient());
+        this.disposeSnapshot(saved);
+        return;
+      }
+
+      this.initViewer({skipModelLoad: true});
+      if (!this.isInViewport) (this.viewer as ThreeView | null)?.setPaused?.(true);
+      const snap = saved;
+      saved = null;
+      if (model) {
+        const load = this.beginLoad();
+        this.disposeSnapshot(this.pendingRestoreSnapshot);
+        this.pendingRestoreSnapshot = snap ? {...snap, forLoad: load} : null;
+        this.trackLoad(this.loadModelInto(model, limits, load)).then(() => this.viewer?.render()).catch(() => {});
+      } else {
+        void this.applyViewerSnapshot(snap).then(() => this.viewer?.render());
+      }
+      this.fireEvent('three-context-restored', {originalEvent: info, fallback: wasWebGPU ? 'webgl2' : undefined, api: 'webgpu'});
+    } catch {
+      if (!this.viewer) getWebGLContextBudgetManager().release(this.getPoolClient());
+      this.disposeSnapshot(saved);
+      this.clearRestoreSnapshots();
+    } finally {
+      this.webgpuRecovering = false;
+    }
+  }
+
   private resolveRendererFactory(): WebRendererFactory | undefined {
     return this.defaultRendererName === 'legacy-webgl2'
       ? getWebRendererFactory('legacy-webgl2')
-      : (getWebRendererFactory(this.xrNeedsWebGL ? 'webgl2' : this.renderer) ??
+      : (getWebRendererFactory(
+          this.xrNeedsWebGL || this.webgpuFallbackToWebGL
+            ? 'webgl2'
+            : this.renderer,
+        ) ??
         getWebRendererFactory(this.defaultRendererName) ??
         getWebRendererFactory('auto'));
   }
@@ -5682,6 +5766,7 @@ export class ThreeLiveElement extends BaseElement {
   private initViewer(opts: {skipModelLoad?: boolean} = {}): void {
     if (!this.canvas) return;
 
+    let createdViewer: ThreeView | null = null;
     const viewOpts = {
       autoRotate: this.hasAttribute('auto-rotate')
         ? this.autoRotate
@@ -5776,6 +5861,11 @@ export class ThreeLiveElement extends BaseElement {
         }
         this.fireEvent('camera-change', cam);
       },
+      onDeviceLost: (info?: {reason?: string; message?: string}) => {
+        if (createdViewer && this.viewer === createdViewer) {
+          this.handleWebGPUDeviceLost(info);
+        }
+      },
     };
     const customFactory = this.resolveRendererFactory();
     if (!customFactory) {
@@ -5794,6 +5884,7 @@ export class ThreeLiveElement extends BaseElement {
         this.canvas,
         viewOpts,
       ) as unknown as ThreeView;
+      createdViewer = this.viewer;
       this.activeRendererFactory = customFactory;
     } catch (err) {
       pool.release(client);
@@ -5867,15 +5958,32 @@ export class ThreeLiveElement extends BaseElement {
   }
 
   private setupResizeObserver(): void {
-    if (typeof ResizeObserver === 'undefined') return;
-    this.resizeObserver = new ResizeObserver(() => {
-      if (this.viewer) {
-        this.viewer.resize();
-        this.viewer.render();
-        this.updateHotspots();
-      }
-    });
-    this.resizeObserver.observe(this);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        if (this.viewer) {
+          this.viewer.resize();
+          this.viewer.render();
+          this.updateHotspots();
+        }
+      });
+      this.resizeObserver.observe(this);
+    }
+    if (
+      !this.windowResizeHandler &&
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      this.windowResizeHandler = () => {
+        if (this.viewer) {
+          this.viewer.resize();
+          this.updateHotspots();
+        }
+      };
+      window.addEventListener('resize', this.windowResizeHandler, {passive: true});
+      window.visualViewport?.addEventListener?.('resize', this.windowResizeHandler, {
+        passive: true,
+      });
+    }
   }
 
   private syncLifecyclePause(): void {
