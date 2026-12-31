@@ -19,11 +19,10 @@
  * light counts only while settled frame times stay within budget.
  */
 
-export const STAGE0_MAX_LOCAL_LIGHTS = 16;
 export const RAMP_BASE_SHADOW_MAP_SIZE = 1024;
 export const RAMP_MID_SHADOW_MAP_SIZE = 2048;
 export const RAMP_BUDGET_MS = 28;
-export const RAMP_FAST_TRACK_MS = 55;
+export const RAMP_WARMUP_FRAMES = 3;
 export const RAMP_IDLE_RESUME_MS = 250;
 export const RAMP_GOOD_FRAMES_REQUIRED = 2;
 export const RAMP_BAD_FRAMES_REQUIRED = 2;
@@ -73,15 +72,7 @@ function requestedShadowSize(cfg) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
 }
 
-function requestedLocalLights(cfg) {
-  if (!cfg || typeof cfg !== 'object') return null;
-  const raw = cfg.maxActiveLocalLights;
-  if (raw === undefined || raw === null || raw === '' || typeof raw === 'boolean') return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
-}
-
-function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQualityOverride, includePost, capLights}) {
+function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQualityOverride, includePost}) {
   const base = cfg && typeof cfg === 'object' ? {...cfg} : {};
   if (!includeShadows) {
     for (const k of SHADOW_KEYS) delete base[k];
@@ -96,12 +87,6 @@ function makeStageViewer(cfg, {includeShadows, shadowMapSize, includeAo, aoQuali
   }
   if (!includePost) {
     for (const k of POST_KEYS) delete base[k];
-  }
-  if (capLights) {
-    const reqL = requestedLocalLights(cfg);
-    if (reqL !== null && reqL > STAGE0_MAX_LOCAL_LIGHTS) {
-      base.maxActiveLocalLights = STAGE0_MAX_LOCAL_LIGHTS;
-    }
   }
   if ((!cfg || typeof cfg !== 'object') && Object.keys(base).length === 0) return null;
   return base;
@@ -125,7 +110,6 @@ function stepKey(step) {
     v ? v.screenSpaceContactShadows ?? null : null,
     v ? v.screenSpaceContactShadowDistance ?? null : null,
     v ? v.screenSpaceContactShadowIntensity ?? null : null,
-    v ? v.maxActiveLocalLights ?? null : null,
   ]);
 }
 
@@ -141,43 +125,34 @@ function pushUnique(steps, step) {
 export function buildQualityRampSteps(viewer) {
   const cfg = viewer && typeof viewer === 'object' ? viewer : null;
   const steps = [];
-
-  // Stage 0: base geometry, IBL, sky, and capped local lights (no deferred heavy effects).
-  pushUnique(steps, {
-    id: 'base',
-    stage: 0,
-    includeHeavy: false,
-    viewer: makeStageViewer(cfg, {
-      includeShadows: false,
-      includeAo: false,
-      includePost: false,
-      capLights: true,
-    }),
-  });
-
   const wantShadows = shadowsEnabled(cfg);
   const reqSize = requestedShadowSize(cfg);
   const wantAo = hasAo(cfg);
   const reqAoQ = aoQuality(cfg);
+  const baseSize = wantShadows
+    ? reqSize !== null
+      ? Math.min(reqSize, RAMP_BASE_SHADOW_MAP_SIZE)
+      : RAMP_BASE_SHADOW_MAP_SIZE
+    : undefined;
 
-  // Stage 1: shadows at <= 1024.
-  if (wantShadows) {
-    const baseSize = reqSize !== null ? Math.min(reqSize, RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE;
-    pushUnique(steps, {
-      id: 'shadows-base',
-      stage: 1,
-      includeHeavy: true,
-      viewer: makeStageViewer(cfg, {
-        includeShadows: true,
-        shadowMapSize: baseSize,
-        includeAo: false,
-        includePost: false,
-        capLights: true,
-      }),
-    });
-  }
+  // Stage 0: base geometry, IBL, sky, and cached <= 1024 shadows (unless
+  // explicitly disabled via shadowMaps: "off" or shadowIntensity: 0). Keeps
+  // maxActiveLocalLights at the requested value and shadows enabled from Stage 0
+  // so WebGPU's shadowMap.enabled and LightsNode.getCacheKey() stay stable and
+  // only shader-stable resolution/post effects ramp after load.
+  pushUnique(steps, {
+    id: 'base',
+    stage: 0,
+    includeHeavy: true,
+    viewer: makeStageViewer(cfg, {
+      includeShadows: true,
+      shadowMapSize: baseSize,
+      includeAo: false,
+      includePost: false,
+    }),
+  });
 
-  // Stage 2a: step shadows up toward 2048 (or runtime default if unspecified) and enable AO at low.
+  // Stage 1: step shadows up toward 2048 (or runtime default if unspecified) and enable AO at low.
   if (wantShadows || wantAo) {
     const midSize = wantShadows
       ? reqSize !== null
@@ -187,36 +162,34 @@ export function buildQualityRampSteps(viewer) {
     const lowAoQ = wantAo && reqAoQ !== 'low' ? 'low' : undefined;
     pushUnique(steps, {
       id: 'shadows-mid-ao-low',
-      stage: 2,
+      stage: 1,
       includeHeavy: true,
       viewer: makeStageViewer(cfg, {
-        includeShadows: wantShadows,
+        includeShadows: true,
         shadowMapSize: midSize,
         includeAo: wantAo,
         aoQualityOverride: lowAoQ,
         includePost: false,
-        capLights: true,
       }),
     });
 
-    // Stage 2b: requested shadow resolution (e.g. 4096) and requested AO quality.
+    // Stage 2: requested shadow resolution (e.g. 4096) and requested AO quality.
     pushUnique(steps, {
       id: 'shadows-full-ao-full',
       stage: 2,
       includeHeavy: true,
       viewer: makeStageViewer(cfg, {
-        includeShadows: wantShadows,
+        includeShadows: true,
         shadowMapSize: wantShadows ? reqSize : undefined,
         includeAo: wantAo,
         includePost: false,
-        capLights: true,
       }),
     });
   }
 
-  // Stage 3: bloom, screen-space contact shadows, and full requested local lights.
+  // Stage 3: bloom and screen-space contact shadows (shader-stable post passes).
   pushUnique(steps, {
-    id: 'post-and-lights',
+    id: 'post',
     stage: 3,
     includeHeavy: true,
     viewer: cfg,
@@ -264,7 +237,7 @@ export function createQualityRampController(opts) {
         ? globalThis.performance.now()
         : Date.now());
   const budgetMs = Number.isFinite(o.budgetMs) ? o.budgetMs : RAMP_BUDGET_MS;
-  const fastTrackMs = Number.isFinite(o.fastTrackMs) ? o.fastTrackMs : RAMP_FAST_TRACK_MS;
+  const warmupFrames = Number.isFinite(o.warmupFrames) ? Math.max(0, Math.round(o.warmupFrames)) : RAMP_WARMUP_FRAMES;
   const idleResumeMs = Number.isFinite(o.idleResumeMs) ? o.idleResumeMs : RAMP_IDLE_RESUME_MS;
   const goodFramesRequired = Number.isFinite(o.goodFramesRequired)
     ? o.goodFramesRequired
@@ -349,7 +322,8 @@ export function createQualityRampController(opts) {
       emit('cancelled');
       return;
     }
-    let warmupLeft = 1;
+    let warmupLeft = warmupFrames;
+    let framesSeen = 0;
     let good = 0;
     let bad = 0;
     let lastTs = 0;
@@ -392,22 +366,29 @@ export function createQualityRampController(opts) {
         emit('cancelled');
         return;
       }
+      framesSeen += 1;
+      // Reveal the loading curtain on Stage 0's 2nd rAF even while warmup continues.
+      if (needsReveal && !revealed && framesSeen >= 2) {
+        fireReveal();
+      }
+      if (activeIndex + 1 >= steps.length && activeIndex === 0) {
+        if (!needsReveal || revealed) {
+          emit('completed', 0, false);
+          return;
+        }
+        scheduleNext();
+        return;
+      }
       if (warmupLeft > 0) {
         warmupLeft -= 1;
         lastTs = cur;
         scheduleNext();
         return;
       }
-      if (needsReveal && !revealed) {
-        fireReveal();
-      }
-      if (activeIndex + 1 >= steps.length && activeIndex === 0) {
-        emit('completed', 0, false);
-        return;
-      }
       if (isPaused() || now() < interactUntil) {
         lastTs = 0;
         good = 0;
+        bad = 0;
         if (isPaused()) {
           timerId = setTimer(() => {
             timerId = null;
@@ -432,12 +413,9 @@ export function createQualityRampController(opts) {
         : 0;
       const frameMs = Math.max(dt, submitMs);
 
-      if (frameMs > fastTrackMs) {
-        failStage(frameMs);
-        return;
-      }
       if (frameMs <= budgetMs) {
         good += 1;
+        bad = 0;
         if (good >= goodFramesRequired) {
           if (activeIndex + 1 < steps.length) {
             activeIndex += 1;
@@ -472,6 +450,7 @@ export function createQualityRampController(opts) {
     const nextSig = qualityRampSignature(viewer);
 
     if (preserveProgress && started && nextSig === signature) {
+      steps = nextSteps;
       if (!shouldCancel() && activeIndex >= 0 && steps[activeIndex]) {
         applyStage(steps[activeIndex]);
       }

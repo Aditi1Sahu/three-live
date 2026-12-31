@@ -25,7 +25,7 @@ import {
   localIsoDate,
 } from './bridge_setup.mjs';
 import {computeLayerState} from './layers.mjs';
-import {STAGE0_MAX_LOCAL_LIGHTS} from './quality_ramp.mjs';
+import {RAMP_BASE_SHADOW_MAP_SIZE} from './quality_ramp.mjs';
 import {computeSunHours, formatHour, localTzOffsetHours} from './solar.mjs';
 import {asStr, batch, readBool, readNum, readStr, sctx, write} from './studio_store.mjs';
 
@@ -222,18 +222,18 @@ export function applyViewerState(viewer, includeHeavy, opts) {
   const dlRaw = cfg && typeof cfg.daylightLamps === 'string' ? cfg.daylightLamps.trim().toLowerCase() : '';
   const daylightLamps =
     dlRaw === 'auto' || dlRaw === 'all-punctual' || dlRaw === 'on' || dlRaw === 'off' ? dlRaw : '';
-  const rawMaxLocalLights = cfg ? fmtOptPosInt(cfg.maxActiveLocalLights) : '';
-  const maxActiveLocalLights =
-    sctx.platform === 'web' &&
-    !includeHeavy &&
-    rawMaxLocalLights &&
-    Number(rawMaxLocalLights) > STAGE0_MAX_LOCAL_LIGHTS
-      ? String(STAGE0_MAX_LOCAL_LIGHTS)
-      : rawMaxLocalLights;
+  const maxActiveLocalLights = cfg ? fmtOptPosInt(cfg.maxActiveLocalLights) : '';
   const maxLocalShadowLights = cfg ? fmtOptPosInt(cfg.maxLocalShadowLights) : '';
-  const smRaw = includeHeavy && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
+  const hasBaseShadows = includeHeavy || sctx.platform === 'web';
+  const smRaw = hasBaseShadows && cfg && typeof cfg.shadowMaps === 'string' ? cfg.shadowMaps.trim().toLowerCase() : '';
   const shadowMaps = smRaw === 'auto' || smRaw === 'pcf' || smRaw === 'off' ? smRaw : '';
-  const shadowMapSize = includeHeavy && cfg ? fmtOptPosInt(cfg.shadowMapSize) : '';
+  const rawSmSize = cfg ? fmtOptPosInt(cfg.shadowMapSize) : '';
+  const shadowsOptedOut = smRaw === 'off' || (cfg && (cfg.shadowIntensity === 0 || cfg.shadowIntensity === '0'));
+  const shadowMapSize = includeHeavy
+    ? rawSmSize
+    : sctx.platform === 'web' && !shadowsOptedOut
+      ? String(rawSmSize ? Math.min(Number(rawSmSize), RAMP_BASE_SHADOW_MAP_SIZE) : RAMP_BASE_SHADOW_MAP_SIZE)
+      : '';
   const bloomThreshold = includeHeavy && cfg ? fmtOptNum(cfg.bloomThreshold) : '';
   const bloomRadius = includeHeavy && cfg ? fmtOptNum(cfg.bloomRadius) : '';
 
