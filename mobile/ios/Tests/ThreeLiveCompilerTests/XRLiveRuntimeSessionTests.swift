@@ -1900,7 +1900,6 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
       "the panel hides the ball")
   }
 
-
   #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
     @MainActor
     func testSecondPointerDownDoesNotStealPaintStroke() throws {
@@ -1927,6 +1926,17 @@ final class XRLiveRuntimeSessionTests: XCTestCase {
     }
   #endif
 
+  func testTouchLookBackExpiresInWallTimeWhileSteppingIsPaused() {
+    let body = XRTouchTargets.Body(node: 7, center: SIMD3(0, 0, -2), radius: 0.1)
+    var frames = [
+      XRTouchTargets.Frame(time: 0, eye: SIMD3(0, 0, 10), bodies: [body], wallTime: 0),
+      XRTouchTargets.Frame(time: 0, eye: SIMD3(0, 0, 10), bodies: [body], wallTime: 0.9),
+    ]
+    // Simulation clock has not moved (paused), but 1 s of wall time has.
+    XRTouchTargets.expire(&frames, clock: 0, wallTime: 1)
+    XCTAssertEqual(frames.count, 1)
+    XCTAssertEqual(frames.first?.wallTime, 0.9)
+  }
   func testArSurfaceGeometryAndSceneMatrixAndLocalBounds() {
     let grid = XRArSurfaceGeometry.buildFloorGridGeometry(y: -0.95)
     XCTAssertFalse(grid.positions.isEmpty)

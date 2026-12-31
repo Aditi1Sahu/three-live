@@ -194,7 +194,8 @@ export class XRHeightfieldPhysics {
   private fountainIndex = 0;
   private settledTime = 0;
   /** Where each body was over the last `TOUCH_LOOK_BACK_S`, for finger taps. */
-  private recent: Array<{time: number; centers: Map<object, Vec3>}> = [];
+  private recent: Array<{time: number; wall: number; centers: Map<object, Vec3>}> =
+    [];
   public gravity: [number, number, number] = [0, -9.81, 0];
   public tableCenter: [number, number] = [0, 0];
   public tableRadius = 0.62;
@@ -332,6 +333,7 @@ export class XRHeightfieldPhysics {
     if (dyn.length === 0) return;
     this.recent.push({
       time: this.elapsed,
+      wall: performance.now(),
       centers: new Map(dyn.map((m) => [m, extractPosition(m.transform)])),
     });
     if (dyn.length > 1) {
@@ -387,6 +389,15 @@ export class XRHeightfieldPhysics {
     const dyn = dynMeshes(meshes);
     if (dyn.length === 0) return false;
     this.settledTime = 0;
+    // Expire look-back history in wall-clock time too. `elapsed` only
+    // advances while stepping, so after a pause (tab hidden, stepping
+    // stopped) stale centers would otherwise match a tap near where a body
+    // used to be, long past `TOUCH_LOOK_BACK_S`.
+    // Simulation age is already pruned in `stepScene`; only wall time can
+    // have moved on since the last step.
+    this.recent = this.recent.filter(
+      (f) => performance.now() - f.wall <= TOUCH_LOOK_BACK_S * 1000,
+    );
     let idx = dyn.indexOf(hitMesh);
     if (idx < 0 && touch) {
       const bodies = dyn.map((m) => ({
