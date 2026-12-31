@@ -25,11 +25,11 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.TimeZone
-import java.util.zip.Deflater
-import java.util.zip.Inflater
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -124,19 +124,6 @@ internal fun AppHostFunctions.isShareableRemoteModelUrl(raw: String): Boolean =
       u.protocol.equals("https", ignoreCase = true) && !isLoopbackUrl(u.toString())
     }
     .getOrDefault(false)
-
-internal fun AppHostFunctions.buildShareableModelUrl(modelUrl: String, configUrl: String = activeModelConfigUrl): String? {
-  val trimmed = modelUrl.trim()
-  if (!isShareableRemoteModelUrl(trimmed)) return null
-  val encModel = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
-  val cfg = configUrl.trim()
-  return if (isShareableRemoteModelUrl(cfg)) {
-    val encCfg = URLEncoder.encode(cfg, "UTF-8").replace("+", "%20")
-    "${PUBLIC_STUDIO_URL}?model=$encModel&config=$encCfg"
-  } else {
-    "${PUBLIC_STUDIO_URL}?model=$encModel"
-  }
-}
 
 internal fun AppHostFunctions.isDirectReady(store: StateStore): Boolean {
   val provider = normalizeProvider(readStr(store, "directProvider", "gemini"))
@@ -499,24 +486,6 @@ internal fun AppHostFunctions.copyToClipboard(store: StateStore, text: String, t
   }
 }
 
-internal fun AppHostFunctions.deflateRawBase64Url(input: ByteArray): String {
-  val deflater = Deflater(Deflater.DEFAULT_COMPRESSION, true)
-  return try {
-    deflater.setInput(input)
-    deflater.finish()
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!deflater.finished()) {
-      val n = deflater.deflate(buf)
-      if (n <= 0) break
-      out.write(buf, 0, n)
-    }
-    Base64.encodeToString(out.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-  } finally {
-    deflater.end()
-  }
-}
-
 internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   lastCameraTarget = ""
   sceneDefaultTarget = ""
@@ -535,27 +504,45 @@ internal fun AppHostFunctions.clearCameraState(s: StateStore) {
   s.setState("maxCameraOrbit", "")
 }
 
-internal fun AppHostFunctions.inflateRaw(input: ByteArray, maxBytes: Int = MAX_LINK_SCRIPT_BYTES): ByteArray {
-  val inflater = Inflater(true)
-  return try {
-    inflater.setInput(input)
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(4096)
-    while (!inflater.finished()) {
-      val n = inflater.inflate(buf)
-      if (n == 0) {
-        if (inflater.needsInput() || inflater.needsDictionary()) {
-          error("Truncated or invalid shared scene link")
-        }
-      } else {
-        if (out.size() + n > maxBytes) {
-          error("Shared scene link exceeds size limit")
-        }
-        out.write(buf, 0, n)
-      }
-    }
-    out.toByteArray()
-  } finally {
-    inflater.end()
+private val SIMPLE_MIME_RE = Regex("^[a-z0-9][a-z0-9.+-]*/[a-z0-9][a-z0-9.+-]*$")
+
+internal fun sanitizeSaveFilename(raw: String, fallback: String = "scene.js"): String {
+  val leaf = raw.replace('\\', '/').substringAfterLast('/')
+  val sb = StringBuilder(leaf.length)
+  for (ch in leaf) {
+    val code = ch.code
+    if (code < 0x20 || code == 0x7f) continue
+    sb.append(if (ch == ':') '_' else ch)
   }
+  val cleaned = sb.toString().trim().trimStart('.').trim()
+  if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") return fallback
+  if (cleaned.length <= 128) return cleaned
+  val dot = cleaned.lastIndexOf('.')
+  if (dot > 0 && cleaned.length - dot <= 16) {
+    val ext = cleaned.substring(dot)
+    return cleaned.substring(0, 128 - ext.length) + ext
+  }
+  return cleaned.substring(0, 128)
+}
+
+internal fun sanitizeSaveMimeType(raw: String, fallback: String = "text/javascript"): String {
+  val base = raw.substringBefore(';').trim().lowercase(Locale.ROOT)
+  return if (SIMPLE_MIME_RE.matches(base)) base else fallback
+}
+
+internal fun decodeLegacyB64Payload(raw: String, maxBytes: Int): JSONObject {
+  if (raw.isEmpty()) return JSONObject().put("code", "")
+  if (raw.length % 4 == 1 || !raw.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }) {
+    return JSONObject().put("error", "Invalid base64url link.")
+  }
+  if ((raw.length * 3) / 4 > maxBytes) return JSONObject().put("error", "Scene exceeds 128 KB.")
+  return runCatching {
+      val bytes = Base64.decode(raw, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+      val dec =
+        StandardCharsets.UTF_8.newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+      JSONObject().put("code", dec.decode(ByteBuffer.wrap(bytes)).toString())
+    }
+    .getOrElse { JSONObject().put("error", "Invalid UTF-8 in shared link.") }
 }

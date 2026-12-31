@@ -281,37 +281,53 @@ extension StudioHostRuntime {
     return re.firstMatch(in: s, options: [], range: range) != nil
   }
 
-  func decodeBase64Url(_ raw: String) -> Data? {
-    var s = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    while s.count % 4 != 0 { s.append("=") }
-    return Data(base64Encoded: s)
+  func popEventBatchLocked() -> (String, Int) {
+    let maxEventBatchBytes = 180_000
+    let maxSingleEventBytes = 240_000
+    var parts: [String] = []
+    var totalBytes = 24
+    while !pendingHostEvents.isEmpty {
+      let next = pendingHostEvents[0]
+      let size = next.utf8.count + 2
+      if size > maxSingleEventBytes {
+        pendingHostEvents.removeFirst()
+        continue
+      }
+      if !parts.isEmpty && totalBytes + size > maxEventBatchBytes { break }
+      pendingHostEvents.removeFirst()
+      parts.append(next)
+      totalBytes += size
+    }
+    let more = !pendingHostEvents.isEmpty ? "true" : "false"
+    return ("{\"events\":[\(parts.joined(separator: ","))],\"more\":\(more)}", parts.count)
   }
 
-  func inflateRaw(_ data: Data, maxBytes: Int) -> Data? {
-    #if canImport(Compression)
-      let ceiling = maxBytes + 1
-      var cap = min(ceiling, max(256, data.count * 4))
-      while true {
-        var dst = Data(count: cap)
-        let written: Int = data.withUnsafeBytes { srcRaw in
-          dst.withUnsafeMutableBytes { dstRaw in
-            guard let srcPtr = srcRaw.bindMemory(to: UInt8.self).baseAddress,
-                  let dstPtr = dstRaw.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-            return compression_decode_buffer(dstPtr, cap, srcPtr, data.count, nil, COMPRESSION_ZLIB)
-          }
-        }
-        if written == 0 { return nil }
-        if written < cap {
-          if written > maxBytes { return nil }
-          dst.count = written
-          return dst
-        }
-        if cap >= ceiling { return nil }
-        cap = min(ceiling, cap * 2)
+  func emitHostEvent(_ ev: [String: Any]) {
+    let maxPendingHostEvents = 256
+    let encoded = stringifyJson(ev)
+    let isSyncCtx = (ev["type"] as? String) == "syncBridgeContext"
+    let wakeup = lock.withLock { () -> (CheckedContinuation<String, Never>, String)? in
+      if isSyncCtx, let last = pendingHostEvents.last,
+        let lastObj = parseJsonObject(last), (lastObj["type"] as? String) == "syncBridgeContext"
+      {
+        return nil
       }
-    #else
+      while pendingHostEvents.count >= maxPendingHostEvents {
+        pendingHostEvents.removeFirst()
+      }
+      pendingHostEvents.append(encoded)
+      if let waiter = hostEventWaiter {
+        let (batchJson, count) = popEventBatchLocked()
+        if count > 0 {
+          hostEventWaiter = nil
+          return (waiter.cont, batchJson)
+        }
+      }
       return nil
-    #endif
+    }
+    if let (cont, batchJson) = wakeup {
+      cont.resume(returning: batchJson)
+    }
   }
 
   func parseCallArgsRaw(_ rawArgsJson: String, _ fallbackArgs: [String: String]) -> [String: Any] {
@@ -324,6 +340,45 @@ extension StudioHostRuntime {
 
   func parseCallArgs(_ call: HostFunctionCall) -> [String: Any] {
     parseCallArgsRaw(call.rawArgsJson, call.args)
+  }
+
+  func sanitizeSaveFilename(_ raw: String, fallback: String = "scene.js") -> String {
+    let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+    let leaf = normalized.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+    var scalars = String.UnicodeScalarView()
+    for sc in leaf.unicodeScalars {
+      if sc.value < 0x20 || sc.value == 0x7f { continue }
+      scalars.append(sc == ":" ? "_" : sc)
+    }
+    let trimmed = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleaned = String(trimmed.drop(while: { $0 == "." })).trimmingCharacters(in: .whitespacesAndNewlines)
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return fallback }
+    if cleaned.count <= 128 { return cleaned }
+    if let dot = cleaned.lastIndex(of: "."), dot > cleaned.startIndex {
+      let ext = String(cleaned[dot...])
+      if ext.count <= 16 {
+        return String(cleaned.prefix(128 - ext.count)) + ext
+      }
+    }
+    return String(cleaned.prefix(128))
+  }
+
+  func decodeLegacyB64Json(_ raw: String) -> String {
+    if raw.isEmpty { return "{\"code\":\"\"}" }
+    let count = raw.utf8.count
+    if count % 4 == 1 { return stringifyJson(["error": "Invalid base64url link."]) }
+    for b in raw.utf8 {
+      let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+      if !ok { return stringifyJson(["error": "Invalid base64url link."]) }
+    }
+    if (count * 3) / 4 > maxLinkScriptBytes { return stringifyJson(["error": "Scene exceeds 128 KB."]) }
+    let rem = count % 4
+    let pad = rem == 0 ? "" : String(repeating: "=", count: 4 - rem)
+    let std = raw.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + pad
+    guard let data = Data(base64Encoded: std), let decoded = String(data: data, encoding: .utf8) else {
+      return stringifyJson(["error": "Invalid UTF-8 in shared link."])
+    }
+    return stringifyJson(["code": decoded])
   }
 
   func syncViewerCache(_ viewer: [String: Any]?) {
