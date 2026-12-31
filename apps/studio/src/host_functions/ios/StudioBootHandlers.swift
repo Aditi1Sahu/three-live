@@ -259,28 +259,23 @@ extension StudioHostRuntime {
       return nil
     }
 
-    reg.register("studio.copyPrompt") { [self] call in
-      guard let rawStore = call.stateStore else { return nil }
-      let box = StoreBox(rawStore)
-      let text = buildCopyPrompt(rawStore)
-      guard !text.isEmpty else { return nil }
-      Task { @MainActor in
-        #if canImport(UIKit)
-          UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(text, forType: .string)
-        #endif
+    reg.registerAsync("studio.host.openUrl") { [self] call in
+      let raw = { jsonString(parseCallArgs(call)["url"]) }()
+      let hasBadChar = raw.unicodeScalars.contains { $0.value <= 0x1F || $0.value == 0x7F || $0.value == 0x5C }
+      let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      let lower = trimmed.lowercased()
+      let afterScheme: Substring
+      if lower.hasPrefix("https://") {
+        afterScheme = trimmed.dropFirst(8)
+      } else if lower.hasPrefix("http://") {
+        afterScheme = trimmed.dropFirst(7)
+      } else {
+        afterScheme = ""
       }
-      showToast(box, "Copied context prompt")
-      return nil
-    }
-
-    reg.register("studio.openUrl") { call in
-      guard let raw = call.args["url"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-        raw.lowercased().hasPrefix("https://") || raw.lowercased().hasPrefix("http://"),
-        let url = URL(string: raw)
-      else { return nil }
+      let authority = afterScheme.prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+      guard !hasBadChar, !authority.isEmpty, !authority.contains("@"),
+        let url = URL(string: trimmed)
+      else { return HostFunctionReply(resultJson: "{\"ok\":false}") }
       Task { @MainActor in
         #if canImport(UIKit)
           UIApplication.shared.open(url, options: [:], completionHandler: nil)
@@ -288,7 +283,7 @@ extension StudioHostRuntime {
           NSWorkspace.shared.open(url)
         #endif
       }
-      return nil
+      return HostFunctionReply(resultJson: "{\"ok\":true}")
     }
   }
 }
