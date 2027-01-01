@@ -16,6 +16,10 @@
 
 import Foundation
 
+#if canImport(ThreeLiveKernelsC)
+  import ThreeLiveKernelsC
+#endif
+
 /// Pure-Swift, spec-compliant decoder for glTF 2.0 `EXT_meshopt_compression` and
 /// `KHR_meshopt_compression`, ported from the reference meshoptimizer scalar implementation:
 /// vertex codec v0/v1 (`ATTRIBUTES`), index buffer codec v0/v1 (`TRIANGLES`), index sequence
@@ -71,6 +75,8 @@ public enum MeshoptDecoder {
     }
     guard knownFilters.contains(filter) else { throw fail("unknown filter \"\(filter)\"") }
     if count == 0 { return Data() }
+    if useRust, let data = decodeWithRust(src, count, byteStride, mode, filter) { return data }
+    // Not available, or not valid. The code below also explains what is wrong with the input.
     let s = [UInt8](src)
     var out = [UInt8](repeating: 0, count: byteLength)
     switch mode {
@@ -102,6 +108,33 @@ public enum MeshoptDecoder {
     default:
       throw fail("unknown mode \"\(mode)\"")
     }
+  }
+
+  /// Whether to decode with Rust, which Android shares, when it is linked. Only tests turn it off.
+  static var useRust = true
+
+  /// `nil` when Rust is not linked or the input is not valid.
+  static func decodeWithRust(
+    _ src: Data, _ count: Int, _ byteStride: Int, _ mode: String, _ filter: String
+  ) -> Data? {
+    #if canImport(ThreeLiveKernelsC)
+      let modes: [String: Int32] = ["ATTRIBUTES": 0, "TRIANGLES": 1, "INDICES": 2]
+      let filters: [String: Int32] = [
+        "": 0, "NONE": 0, "OCTAHEDRAL": 1, "QUATERNION": 2, "EXPONENTIAL": 3, "COLOR": 4,
+      ]
+      guard let mode = modes[mode], let filter = filters[filter] else { return nil }
+      var out = Data(count: count * byteStride)
+      let status = src.withUnsafeBytes { input in
+        out.withUnsafeMutableBytes { output in
+          three_live_kernel_meshopt_decode(
+            input.bindMemory(to: UInt8.self).baseAddress, input.count, count, byteStride, mode,
+            filter, output.bindMemory(to: UInt8.self).baseAddress, output.count)
+        }
+      }
+      return status == THREE_LIVE_KERNEL_NATIVE_OK ? out : nil
+    #else
+      return nil
+    #endif
   }
 
   // MARK: - Vertex codec
@@ -678,6 +711,10 @@ public enum MeshoptDecoder {
       func setU(_ o: Int, _ v: Int) {
         if wide { put16(o, v) } else { b[o] = UInt8(truncatingIfNeeded: v) }
       }
+      // Limited to 32 bits first, so that invalid colors decode as on web and Android.
+      func scaled(_ v: Int, _ scale: Float) -> Int {
+        Int(Int32(clamping: Int(Float(v) * scale + 0.5)))
+      }
       for i in 0..<count {
         let base = i * byteStride
         var aS = getU(base + 3 * cs)
@@ -694,10 +731,10 @@ public enum MeshoptDecoder {
         var a = getU(base + 3 * cs)
         a = ((a << 1) & aS) | (a & 1)
         let ss: Float = aS == 0 ? 0 : maxv / Float(aS)
-        setU(base, Int(Float(r) * ss + 0.5))
-        setU(base + cs, Int(Float(g) * ss + 0.5))
-        setU(base + 2 * cs, Int(Float(bl) * ss + 0.5))
-        setU(base + 3 * cs, Int(Float(a) * ss + 0.5))
+        setU(base, scaled(r, ss))
+        setU(base + cs, scaled(g, ss))
+        setU(base + 2 * cs, scaled(bl, ss))
+        setU(base + 3 * cs, scaled(a, ss))
       }
     default:
       return
