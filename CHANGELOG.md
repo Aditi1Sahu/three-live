@@ -33,6 +33,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **`--batch-static` merges parts of tagged objects:** Objects with an `extras.semanticId` used to be skipped entirely. Their static parts now merge within each object, and the merged mesh keeps the `semanticId` and `semanticType`, so picking it still identifies the object. Parts never merge across two tagged objects. `--batch-static=preserve-ids` still leaves tagged objects alone.
 
+### Fixed
+
+- **Semantic IDs survive GLB reload:** Loading a GLB back into Three.js (`compileToThree` / the scene hydrator) no longer replaces an authored `userData.semanticId` with the node name. The name is still used when a node has no `semanticId`.
+
 ## [2.2.2] - 2026-12-31
 
 ### Fixed
