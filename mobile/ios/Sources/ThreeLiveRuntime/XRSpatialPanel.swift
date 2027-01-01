@@ -346,6 +346,36 @@ public enum XRSpatialPanelMath {
       ndcDepthRange.contains(ndcZ) && ndcX >= -1.0 && ndcX <= 1.0 && ndcY >= -1.0 && ndcY <= 1.0
     return XRProjectedScreenPoint(x: x, y: y, z: ndcZ, visible: visible)
   }
+
+  /// Computes auto-fitted physical panel height in meters from content aspect ratio,
+  /// clamped to `[XRSpatialPanelSpec.minDimensionMeters, maxHeightMeters]`
+  /// (parity with Web `fitPanelHeightMeters` and Android `XRSpatialPanelMath.fitPanelHeightMeters`).
+  public static func fitPanelHeightMeters(
+    widthMeters: Float,
+    maxHeightMeters: Float,
+    contentWidthPx: Float,
+    contentHeightPx: Float
+  ) -> Float {
+    let safeW =
+      widthMeters.isFinite
+      ? Swift.min(
+        XRSpatialPanelSpec.maxDimensionMeters,
+        Swift.max(XRSpatialPanelSpec.minDimensionMeters, widthMeters))
+      : XRSpatialPanelSpec.defaultWidthMeters
+    let safeMaxH =
+      maxHeightMeters.isFinite
+      ? Swift.min(
+        XRSpatialPanelSpec.maxDimensionMeters,
+        Swift.max(XRSpatialPanelSpec.minDimensionMeters, maxHeightMeters))
+      : XRSpatialPanelSpec.defaultMaxHeightMeters
+    guard contentWidthPx.isFinite, contentHeightPx.isFinite,
+      contentWidthPx > 0, contentHeightPx > 0
+    else {
+      return safeMaxH
+    }
+    let aspect = contentHeightPx / contentWidthPx
+    return Swift.min(safeMaxH, Swift.max(XRSpatialPanelSpec.minDimensionMeters, safeW * aspect))
+  }
 }
 
 #if canImport(Combine)
@@ -442,9 +472,11 @@ public enum XRSpatialPanelMath {
 #endif
 
 #if canImport(RealityKit) && (!os(tvOS) || compiler(>=6.2))
+  @available(iOS 15.0, macOS 12.0, visionOS 1.0, tvOS 26.0, *)
   struct ManagedSpatialPanelState {
     var spec: XRSpatialPanelSpec
     var collisionSize: SIMD2<Float>?
+    weak var entity: Entity?
   }
 
   @available(iOS 15.0, macOS 12.0, visionOS 1.0, tvOS 26.0, *)
@@ -538,7 +570,17 @@ public enum XRSpatialPanelMath {
     ) -> Entity {
       let clamped = spec.clamped()
       let entityId = ObjectIdentifier(attachmentEntity)
-      let prevState = managedSpatialPanels[entityId]
+      var managedSpatialKeysToPrune: [ObjectIdentifier] = []
+      for (key, state) in managedSpatialPanels {
+        if state.entity == nil || (state.spec.id == clamped.id && key != entityId) {
+          managedSpatialKeysToPrune.append(key)
+        }
+      }
+      for key in managedSpatialKeysToPrune {
+        managedSpatialPanels.removeValue(forKey: key)
+      }
+      let rawPrev = managedSpatialPanels[entityId]
+      let prevState = (rawPrev?.entity === attachmentEntity) ? rawPrev : nil
 
       let nodeIdx = resolveNodeIndex(for: clamped.anchor)
       let targetEntity = nodeIdx.flatMap { entity(forNode: $0) }
@@ -640,9 +682,29 @@ public enum XRSpatialPanelMath {
 
       managedSpatialPanels[entityId] = ManagedSpatialPanelState(
         spec: clamped,
-        collisionSize: managedCollisionSize
+        collisionSize: managedCollisionSize,
+        entity: attachmentEntity
       )
       return parent
+    }
+
+    /// Returns the current scene-space position and orientation of the managed panel entity
+    /// with `id`, or `nil` if no live attachment entity is tracked for `id`
+    /// (parity with Web `getSpatialPanelPose(id)` and Android `ThreeLiveSceneCorePanel.getPanelPose(id)`).
+    public func spatialPanelPose(
+      for id: String
+    ) -> (position: SIMD3<Float>, rotation: simd_quatf)? {
+      let key = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !key.isEmpty else { return nil }
+      for state in managedSpatialPanels.values where state.spec.id == key {
+        if let entity = state.entity, entity.parent != nil {
+          return (
+            position: entity.position(relativeTo: sceneSpaceEntity),
+            rotation: entity.orientation(relativeTo: sceneSpaceEntity)
+          )
+        }
+      }
+      return nil
     }
   }
 #endif

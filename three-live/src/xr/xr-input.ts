@@ -40,6 +40,22 @@ export interface XRInputHit {
   uv: [number, number];
 }
 
+export type XRSpatialSlotEventType =
+  | 'pointermove'
+  | 'pointerdown'
+  | 'pointerup'
+  | 'pointercancel'
+  | 'click';
+
+export interface XRSpatialPointerContext {
+  hand: 'left' | 'right' | 'screen';
+  buttons: number;
+  rayOrigin?: [number, number, number];
+  rayDirection?: [number, number, number];
+  thumbstickY?: number;
+  dt?: number;
+}
+
 /** Select state is keyed by this, so duplicates for one hand share a slot. */
 const HANDS = ['left', 'right', 'screen'] as const;
 const handOf = (source: any): 'left' | 'right' | 'screen' =>
@@ -358,6 +374,26 @@ function computeBarycentricUV(
   return [Math.max(0, Math.min(1, texU)), Math.max(0, Math.min(1, texV))];
 }
 
+const spatialHandState = new WeakMap<
+  XRInputManager,
+  {
+    captured: Record<'left' | 'right' | 'screen', any>;
+    hovered: Record<'left' | 'right' | 'screen', any>;
+  }
+>();
+
+function getSpatialHandState(mgr: XRInputManager) {
+  let st = spatialHandState.get(mgr);
+  if (!st) {
+    st = {
+      captured: {left: null, right: null, screen: null},
+      hovered: {left: null, right: null, screen: null},
+    };
+    spatialHandState.set(mgr, st);
+  }
+  return st;
+}
+
 export class XRInputManager {
   private isPinching: Record<'left' | 'right' | 'screen', boolean> = {
     left: false,
@@ -371,12 +407,20 @@ export class XRInputManager {
   };
   private handPoses: Partial<Record<'left' | 'right' | 'screen', XRPose6DoF>> =
     {};
-  private onSpatialSlotHit?: (hit: XRInputHit, type: string) => void;
+  private onSpatialSlotHit?: (
+    hit: XRInputHit | null,
+    type: XRSpatialSlotEventType,
+    ctx?: XRSpatialPointerContext,
+  ) => boolean | void;
 
   constructor(
     private element: any,
     private traitSystem: XRTraitSystem,
-    onSpatialSlotHit?: (hit: XRInputHit, type: string) => void,
+    onSpatialSlotHit?: (
+      hit: XRInputHit | null,
+      type: XRSpatialSlotEventType,
+      ctx?: XRSpatialPointerContext,
+    ) => boolean | void,
   ) {
     this.onSpatialSlotHit = onSpatialSlotHit;
   }
@@ -392,6 +436,18 @@ export class XRInputManager {
     handedness: 'left' | 'right' | 'screen',
     reason: Exclude<XRSelectEndReason, 'release'> = 'input-lost',
   ): boolean {
+    const sh = getSpatialHandState(this);
+    const hadSpatial = Boolean(
+      sh.captured[handedness] || sh.hovered[handedness],
+    );
+    sh.captured[handedness] = null;
+    sh.hovered[handedness] = null;
+    if (hadSpatial) {
+      this.onSpatialSlotHit?.(null, 'pointercancel', {
+        hand: handedness,
+        buttons: 0,
+      });
+    }
     if (!this.isPinching[handedness]) return false;
     this.isPinching[handedness] = false;
     this.isHandPinchSelect[handedness] = false;
@@ -454,6 +510,7 @@ export class XRInputManager {
     frame: any,
     refSpace: any,
     allowHands = true,
+    dt = 1 / 60,
   ): void {
     if (!viewer || !session || !frame || !refSpace) return;
     if (session.visibilityState === 'hidden') {
@@ -538,6 +595,14 @@ export class XRInputManager {
         if (this.isPinching[handedness]) {
           this.cancelHandSelect(viewer, handedness, 'tracking-lost');
         } else {
+          const sh = getSpatialHandState(this);
+          if (sh.hovered[handedness]) {
+            sh.hovered[handedness] = null;
+            this.onSpatialSlotHit?.(null, 'pointermove', {
+              hand: handedness,
+              buttons: 0,
+            });
+          }
           delete this.handPoses[handedness];
         }
         continue;
@@ -603,15 +668,67 @@ export class XRInputManager {
         hit,
       };
 
+      const axes = source.gamepad?.axes;
+      const rawStickY =
+        axes && axes.length >= 4
+          ? Number(axes[3])
+          : axes && axes.length >= 2
+            ? Number(axes[1])
+            : 0;
+      const thumbstickY = Number.isFinite(rawStickY) ? rawStickY : 0;
+
+      const sh = getSpatialHandState(this);
       if (isNowSelecting && !wasSelecting) {
         this.isPinching[handedness] = true;
         this.isHandPinchSelect[handedness] = handPinchState === true;
         if (hit) {
           this.notifyMeshSelectPlugins(viewer, hit);
-          this.traitSystem.startGrab(hit.mesh, handedness, currentPose, viewer);
+          let capturedByPanel = false;
           if (hit.mesh.isSpatialSlot && this.onSpatialSlotHit) {
-            this.onSpatialSlotHit(hit, 'click');
+            if (sh.hovered[handedness] && sh.hovered[handedness] !== hit.mesh) {
+              this.onSpatialSlotHit(null, 'pointermove', {
+                hand: handedness,
+                buttons: 0,
+                rayOrigin: position,
+                rayDirection,
+                dt,
+              });
+            }
+            sh.hovered[handedness] = hit.mesh;
+            capturedByPanel = Boolean(
+              this.onSpatialSlotHit(hit, 'pointerdown', {
+                hand: handedness,
+                buttons: 1,
+                rayOrigin: position,
+                rayDirection,
+                dt,
+              }),
+            );
+            if (capturedByPanel) {
+              sh.captured[handedness] = hit.mesh;
+            }
+          } else if (sh.hovered[handedness]) {
+            sh.hovered[handedness] = null;
+            this.onSpatialSlotHit?.(null, 'pointermove', {
+              hand: handedness,
+              buttons: 0,
+              rayOrigin: position,
+              rayDirection,
+              dt,
+            });
           }
+          if (!capturedByPanel) {
+            this.traitSystem.startGrab(hit.mesh, handedness, currentPose, viewer);
+          }
+        } else if (sh.hovered[handedness]) {
+          sh.hovered[handedness] = null;
+          this.onSpatialSlotHit?.(null, 'pointermove', {
+            hand: handedness,
+            buttons: 0,
+            rayOrigin: position,
+            rayDirection,
+            dt,
+          });
         }
         this.dispatchXREvent('xr-select-start', eventDetail);
       } else if (isNowSelecting && wasSelecting) {
@@ -624,16 +741,66 @@ export class XRInputManager {
         } else if (handPinchState === null && gamepadPressed) {
           this.isHandPinchSelect[handedness] = false;
         }
+        const capturedMesh = sh.captured[handedness];
+        if (capturedMesh && this.onSpatialSlotHit) {
+          this.onSpatialSlotHit(
+            hit && hit.mesh === capturedMesh ? hit : null,
+            'pointermove',
+            {
+              hand: handedness,
+              buttons: 1,
+              rayOrigin: position,
+              rayDirection,
+              dt,
+            },
+          );
+        }
         this.dispatchXREvent('xr-select-move', eventDetail);
       } else if (!isNowSelecting && wasSelecting) {
         this.isPinching[handedness] = false;
         this.isHandPinchSelect[handedness] = false;
+        const capturedMesh = sh.captured[handedness];
+        sh.captured[handedness] = null;
+        if (capturedMesh && this.onSpatialSlotHit) {
+          this.onSpatialSlotHit(
+            hit && hit.mesh === capturedMesh ? hit : null,
+            'pointerup',
+            {
+              hand: handedness,
+              buttons: 0,
+              rayOrigin: position,
+              rayDirection,
+              dt,
+            },
+          );
+        }
         this.traitSystem.endGrab(handedness, this.handPoses);
         this.dispatchXREvent('xr-select-end', {
           ...eventDetail,
           reason: 'release',
           canceled: false,
         });
+      } else if (this.onSpatialSlotHit) {
+        if (hit?.mesh?.isSpatialSlot) {
+          sh.hovered[handedness] = hit.mesh;
+          this.onSpatialSlotHit(hit, 'pointermove', {
+            hand: handedness,
+            buttons: 0,
+            rayOrigin: position,
+            rayDirection,
+            thumbstickY,
+            dt,
+          });
+        } else if (sh.hovered[handedness]) {
+          sh.hovered[handedness] = null;
+          this.onSpatialSlotHit(null, 'pointermove', {
+            hand: handedness,
+            buttons: 0,
+            rayOrigin: position,
+            rayDirection,
+            dt,
+          });
+        }
       }
 
       if (squeezePressed) {
@@ -641,9 +808,15 @@ export class XRInputManager {
       }
     }
 
+    const shEnd = getSpatialHandState(this);
     for (const hand of HANDS) {
-      if (this.isPinching[hand] && !seen.has(hand)) {
-        this.cancelHandSelect(viewer, hand, 'input-lost');
+      if (!seen.has(hand)) {
+        if (this.isPinching[hand]) {
+          this.cancelHandSelect(viewer, hand, 'input-lost');
+        } else if (shEnd.hovered[hand]) {
+          shEnd.hovered[hand] = null;
+          this.onSpatialSlotHit?.(null, 'pointermove', {hand, buttons: 0});
+        }
       }
     }
   }
@@ -662,8 +835,17 @@ export class XRInputManager {
     const eye = extractPosition(m);
     const dir = eye.map((_, k) => -m[8 + k]) as [number, number, number];
     const hit = raycastGpuMeshes(viewer?.meshes || [], viewer?.modelRootMatrix || null, eye, dir);
-    if (hit) this.notifyMeshSelectPlugins(viewer, hit, eye);
-    else for (const p of registeredPlugins) p.onTapMiss?.(viewer, {touchEye: eye, dir});
+    if (hit) {
+      this.notifyMeshSelectPlugins(viewer, hit, eye);
+      if (hit.mesh?.isSpatialSlot && this.onSpatialSlotHit) {
+        this.onSpatialSlotHit(hit, 'click', {
+          hand: 'screen',
+          buttons: 0,
+          rayOrigin: eye,
+          rayDirection: dir,
+        });
+      }
+    } else for (const p of registeredPlugins) p.onTapMiss?.(viewer, {touchEye: eye, dir});
   }
 
   /**
@@ -698,22 +880,88 @@ export class XRInputManager {
       hit,
     };
 
+    const sh = getSpatialHandState(this);
     if (type === 'start') {
       this.isPinching[hand] = true;
       this.isHandPinchSelect[hand] = false;
       if (hit) {
         this.notifyMeshSelectPlugins(viewer, hit);
-        this.traitSystem.startGrab(hit.mesh, hand, pose, viewer);
+        let capturedByPanel = false;
         if (hit.mesh.isSpatialSlot && this.onSpatialSlotHit) {
-          this.onSpatialSlotHit(hit, 'click');
+          if (sh.hovered[hand] && sh.hovered[hand] !== hit.mesh) {
+            this.onSpatialSlotHit(null, 'pointermove', {
+              hand,
+              buttons: 0,
+              rayOrigin: origin,
+              rayDirection: direction,
+            });
+          }
+          sh.hovered[hand] = hit.mesh;
+          capturedByPanel = Boolean(
+            this.onSpatialSlotHit(hit, 'pointerdown', {
+              hand,
+              buttons: 1,
+              rayOrigin: origin,
+              rayDirection: direction,
+            }),
+          );
+          if (capturedByPanel) {
+            sh.captured[hand] = hit.mesh;
+          }
+        } else if (sh.hovered[hand]) {
+          sh.hovered[hand] = null;
+          this.onSpatialSlotHit?.(null, 'pointermove', {
+            hand,
+            buttons: 0,
+            rayOrigin: origin,
+            rayDirection: direction,
+          });
         }
+        if (!capturedByPanel) {
+          this.traitSystem.startGrab(hit.mesh, hand, pose, viewer);
+        }
+      } else if (sh.hovered[hand]) {
+        sh.hovered[hand] = null;
+        this.onSpatialSlotHit?.(null, 'pointermove', {
+          hand,
+          buttons: 0,
+          rayOrigin: origin,
+          rayDirection: direction,
+        });
       }
       this.dispatchXREvent('xr-select-start', detail);
     } else if (type === 'move') {
+      const capturedMesh = sh.captured[hand];
+      if (capturedMesh && this.onSpatialSlotHit) {
+        this.onSpatialSlotHit(
+          hit && hit.mesh === capturedMesh ? hit : null,
+          'pointermove',
+          {
+            hand,
+            buttons: 1,
+            rayOrigin: origin,
+            rayDirection: direction,
+          },
+        );
+      }
       this.dispatchXREvent('xr-select-move', detail);
     } else {
       this.isPinching[hand] = false;
       this.isHandPinchSelect[hand] = false;
+      const capturedMesh = sh.captured[hand];
+      sh.captured[hand] = null;
+      if (capturedMesh && this.onSpatialSlotHit) {
+        this.onSpatialSlotHit(
+          hit && hit.mesh === capturedMesh ? hit : null,
+          'pointerup',
+          {
+            hand,
+            buttons: 0,
+            rayOrigin: origin,
+            rayDirection: direction,
+          },
+        );
+      }
       this.traitSystem.endGrab(hand, this.handPoses);
       this.dispatchXREvent('xr-select-end', {
         ...detail,
@@ -722,6 +970,47 @@ export class XRInputManager {
       });
     }
 
+    return hit;
+  }
+
+  /**
+   * Simulates a 6DoF hover / thumbstick scroll ray from the Desktop Simulator or unit tests.
+   */
+  public triggerSyntheticHover(
+    hand: 'left' | 'right' | 'screen',
+    viewer: any,
+    origin: [number, number, number],
+    direction: [number, number, number],
+    thumbstickY = 0,
+    dt = 1 / 60,
+  ): XRInputHit | null {
+    const sh = getSpatialHandState(this);
+    const hit = raycastGpuMeshes(
+      viewer?.meshes || [],
+      viewer?.modelRootMatrix || null,
+      origin,
+      direction,
+    );
+    if (hit?.mesh?.isSpatialSlot) {
+      sh.hovered[hand] = hit.mesh;
+      this.onSpatialSlotHit?.(hit, 'pointermove', {
+        hand,
+        buttons: 0,
+        rayOrigin: origin,
+        rayDirection: direction,
+        thumbstickY,
+        dt,
+      });
+    } else if (sh.hovered[hand]) {
+      sh.hovered[hand] = null;
+      this.onSpatialSlotHit?.(null, 'pointermove', {
+        hand,
+        buttons: 0,
+        rayOrigin: origin,
+        rayDirection: direction,
+        dt,
+      });
+    }
     return hit;
   }
 

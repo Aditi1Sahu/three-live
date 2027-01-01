@@ -28,14 +28,17 @@ import androidx.xr.scenecore.Component
 import androidx.xr.scenecore.Entity
 import androidx.xr.scenecore.MovableComponent
 import androidx.xr.scenecore.PanelEntity
+import androidx.xr.scenecore.Space
 import androidx.xr.scenecore.scene
 import com.google.threelive.SceneCoreComponentApplier
 import com.google.threelive.XRLiveNodeTraits
 import com.google.threelive.XRSpatialPanelAnchor
 import com.google.threelive.XRSpatialPanelBillboard
 import com.google.threelive.XRSpatialPanelMath
+import com.google.threelive.XRSpatialPanelPose
 import com.google.threelive.XRSpatialPanelSpec
 import java.util.LinkedHashMap
+import kotlin.math.roundToInt
 
 /** Receives spatial panel mount/update/unmount notifications from [ThreeLiveSceneCorePanel]. */
 interface ThreeLivePanelListener {
@@ -193,6 +196,7 @@ internal constructor(
   private data class MountedPanel(
     var spec: XRSpatialPanelSpec,
     val entity: PanelEntity,
+    val view: View,
     var target: PanelTarget?,
     var movable: MovableComponent? = null,
   )
@@ -301,17 +305,18 @@ internal constructor(
 
     val target = resolveTarget(clamped.anchor)
     val pose = toSceneCorePose(clamped, target)
+    val heightMeters = measurePanelHeightMeters(clamped, view)
     val panel =
       PanelEntity.create(
         session = session,
         view = view,
-        dimensions = FloatSize2d(clamped.widthMeters, clamped.maxHeightMeters),
+        dimensions = FloatSize2d(clamped.widthMeters, heightMeters),
         name = "three_live_panel_${clamped.id}",
         pose = pose,
         parent = parentOf(target),
       )
 
-    val entry = MountedPanel(spec = clamped, entity = panel, target = target)
+    val entry = MountedPanel(spec = clamped, entity = panel, view = view, target = target)
     try {
       if (clamped.movable) {
         val movable = MovableComponent.createSystemMovable(session, scaleInZ = false)
@@ -354,7 +359,7 @@ internal constructor(
     if (parentChanged) {
       panel.parent = parent
     }
-    panel.size = FloatSize2d(clamped.widthMeters, clamped.maxHeightMeters)
+    panel.size = FloatSize2d(clamped.widthMeters, measurePanelHeightMeters(clamped, entry.view))
     if (
       !clamped.movable ||
         parentChanged ||
@@ -386,6 +391,19 @@ internal constructor(
 
   /** Returns the mounted [PanelEntity] for [id], or `null` if not mounted. */
   fun panelEntity(id: String): PanelEntity? = mounted[id.trim()]?.entity
+
+  /**
+   * Returns the current pose of the mounted [PanelEntity] for [id] in activity space
+   * (`Space.ACTIVITY`), or `null` if not mounted (parity with Web `getSpatialPanelPose(id)`
+   * and iOS `XRLiveRealityKitSession.spatialPanelPose(for:)`).
+   */
+  fun getPanelPose(id: String): XRSpatialPanelPose? {
+    val entity = mounted[id.trim()]?.entity ?: return null
+    val pose = entity.getPose(Space.ACTIVITY)
+    val t = pose.translation
+    val r = pose.rotation
+    return XRSpatialPanelPose(t.x, t.y, t.z, r.x, r.y, r.z, r.w)
+  }
 
   /** Returns a snapshot of all currently mounted panel specs. */
   fun mountedPanels(): List<XRSpatialPanelSpec> = mounted.values.map { it.spec }
@@ -445,8 +463,51 @@ internal constructor(
 
   private fun parentOf(target: PanelTarget?): Entity = target?.entity ?: session.scene.activitySpace
 
+  private fun measurePanelHeightMeters(spec: XRSpatialPanelSpec, view: View): Float {
+    // Never invoke view.measure() on an already window-attached view (which would desync
+    // SurfaceControlViewHost / ViewRootImpl) or on an unattached ComposeView lacking a recomposer.
+    if (view.isAttachedToWindow) {
+      val vw = view.width
+      val vh = view.height
+      if (vw > 0 && vh > 0) {
+        return XRSpatialPanelMath.fitPanelHeightMeters(
+          widthMeters = spec.widthMeters,
+          maxHeightMeters = spec.maxHeightMeters,
+          contentWidthPx = vw.toFloat(),
+          contentHeightPx = vh.toFloat(),
+        )
+      }
+      return spec.maxHeightMeters
+    }
+    if (view.javaClass.name.contains("ComposeView")) {
+      return spec.maxHeightMeters
+    }
+    val rawW = spec.widthMeters * spec.dpi
+    val rawH = spec.maxHeightMeters * spec.dpi
+    val scale = minOf(1f, 2048f / maxOf(1f, rawW, rawH))
+    val widthPx = (rawW * scale).roundToInt().coerceAtLeast(1)
+    val maxHeightPx = (rawH * scale).roundToInt().coerceAtLeast(1)
+    try {
+      view.measure(
+        View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST),
+      )
+    } catch (_: Throwable) {
+      return spec.maxHeightMeters
+    }
+    val measuredH = view.measuredHeight
+    if (measuredH <= 0 || measuredH >= maxHeightPx) return spec.maxHeightMeters
+    return XRSpatialPanelMath.fitPanelHeightMeters(
+      widthMeters = spec.widthMeters,
+      maxHeightMeters = spec.maxHeightMeters,
+      contentWidthPx = widthPx.toFloat(),
+      contentHeightPx = measuredH.toFloat(),
+    )
+  }
+
   private fun toSceneCorePose(spec: XRSpatialPanelSpec, target: PanelTarget?): Pose {
-    val entityFromNode = target?.entityFromNode?.let { m -> FloatArray(16) { m[it].toFloat() } }
+    val entityFromNode =
+      target?.entityFromNode?.takeIf { it.size == 16 }?.let { m -> FloatArray(16) { m[it].toFloat() } }
     val pose =
       XRSpatialPanelMath.computeLocalPose(
         spec = spec,

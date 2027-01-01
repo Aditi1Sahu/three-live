@@ -50,6 +50,7 @@ import {
   XRSpatialSlotManager,
   type ProjectedScreenPoint,
   type SpatialPanelHandle,
+  type SpatialPanelPose,
   type SpatialPanelSpec,
 } from './xr-spatial-slot';
 import {getMeshXRTraits, XRTraitSystem, type XRPose6DoF} from './xr-traits';
@@ -117,11 +118,16 @@ export class XRHostController {
     this.inputManager = new XRInputManager(
       host,
       this.traitSystem,
-      (hit, type) => {
-        this.slotManager.handleHit(hit, type);
-        if (getBoolAttr(host, 'sound-feedback')) {
+      (hit, type, ctx) => {
+        const res = this.slotManager.handlePointerInteraction(hit, type, ctx);
+        if (
+          hit &&
+          (type === 'pointerdown' || type === 'click') &&
+          getBoolAttr(host, 'sound-feedback')
+        ) {
           this.audioController.playEarcon('grab', hit.point);
         }
+        return res.captured;
       },
     );
   }
@@ -387,6 +393,7 @@ export class XRHostController {
         arPlacement: this.host.arPlacement,
         onExit: () => {
           this.host.activeXRSession = null;
+          this.host.setAttribute?.('ar-status', 'not-presenting');
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
               bubbles: true,
@@ -397,6 +404,7 @@ export class XRHostController {
         },
         onError: (err) => {
           this.host.activeXRSession = null;
+          this.host.setAttribute?.('ar-status', 'failed');
           this.host.dispatchEvent?.(
             new CustomEvent('ar-status', {
               bubbles: true,
@@ -723,6 +731,12 @@ export const xrEnginePlugin: ThreeLivePlugin = {
         return getXRHostController(this).slotManager.listPanels();
       },
     },
+    getSpatialPanelPose: {
+      writable: true,
+      value(this: any, id: string): SpatialPanelPose | null {
+        return getXRHostController(this).slotManager.getPanelPose(id);
+      },
+    },
     projectNodeToScreen: {
       writable: true,
       value(
@@ -849,6 +863,7 @@ export const xrEnginePlugin: ThreeLivePlugin = {
       frame,
       refSpace,
       allowHands,
+      dt,
     );
     if (allowHands) {
       ctrl.gestureClassifier.processXRFrame(host, session, frame, refSpace);
