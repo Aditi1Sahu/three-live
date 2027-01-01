@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Android XR grabs (`mobile/android-scenecore`):** `ThreeLiveSceneCoreGrab` makes nodes with a `grab` trait movable in Jetpack SceneCore, and tells the app when a grab starts, moves, ends or is canceled. It isn't published to Maven yet.
+- **Attachment frames in GLB for tagged objects:** Objects with a `userData.semanticId` now export their geometry's named attachment frames (for example a conveyor's `infeed` and `outfeed`) to `node.extras.frames`. Untagged objects are unchanged: their geometry frames stay author-time only.
 
 ### Changed
 
