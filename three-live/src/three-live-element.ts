@@ -2339,6 +2339,10 @@ export class ThreeLiveElement extends BaseElement {
         break;
 
       case 'mood':
+        // Ignore no-op empty/null attribute churn (`null <-> ''`) caused by
+        // frameworks normalizing an unset `mood=""` via `removeAttribute`, so
+        // an active `time-of-day` is not wiped out (matches Android/iOS).
+        if ((newVal === null || newVal === '') && (oldVal === null || oldVal === '')) break;
         v?.setMood?.(newVal);
         needsRender = true;
         break;
@@ -6738,7 +6742,11 @@ export class ThreeLiveElement extends BaseElement {
         return this.getBoolAttr(a);
       },
       function (this: AttrTarget, v: unknown) {
-        this.setBoolAttr(a, v);
+        // Write explicit `'false'` for `autoRotate` so callers override
+        // `scene.userData.threeLive.cameraOptions.autoRotate = true`; pass
+        // `null`/`undefined` to clear back to the scene default.
+        if (p === 'autoRotate') this.setAttr(a, v == null ? null : v ? '' : 'false');
+        else this.setBoolAttr(a, v);
       },
     );
   }
