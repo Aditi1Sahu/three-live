@@ -86,7 +86,9 @@ import com.google.threelive.ThreeLiveRendererListener
 import com.google.threelive.TslMaterialCompiler
 import com.google.threelive.TslValidatedGraph
 import com.google.threelive.XRLiveSceneCoreHelper
+import com.google.threelive.XRProjectedScreenPoint
 import com.google.threelive.XRSpatialMath
+import com.google.threelive.XRSpatialPanelMath
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -276,6 +278,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
   private val cameraWorld = FloatArray(16)
   private val projScratch = DoubleArray(16)
+  private val viewScratchD = DoubleArray(16)
+  private val vpScratchD = DoubleArray(16)
+  private val vpScratchF = FloatArray(16)
+  private val nodeWorldScratchF = FloatArray(16)
   private val eye = DoubleArray(3)
   private val target = DoubleArray(3)
   private val rootMatrix = FloatArray(16)
@@ -3087,6 +3093,50 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val dir = DoubleArray(3)
     ray(xPx, yPx, origin, dir)
     return ThreeLivePointer(origin, dir, raycastBounds(origin, dir))
+  }
+
+  /**
+   * Projects a named glTF scene node (plus optional node-local offset in meters) onto 2D viewport
+   * pixel coordinates (top-left origin). Returns `null` when no asset or matching node is loaded.
+   *
+   * Parity with Web `<three-live>.projectNodeToScreen(nodeName, offset)` and iOS/visionOS
+   * `XRSpatialPanelMath.projectWorldPoint`.
+   */
+  override fun projectNodeToScreen(
+    nodeName: String,
+    offsetX: Float,
+    offsetY: Float,
+    offsetZ: Float,
+  ): XRProjectedScreenPoint? {
+    if (disposed || cameraWorld[15] == 0f) return null
+    val loaded = asset ?: return null
+    val trimmed = nodeName.trim()
+    if (trimmed.isEmpty() || viewportWidth <= 0 || viewportHeight <= 0) return null
+    val entity = loaded.getFirstEntityByName(trimmed)
+    if (entity == 0) return null
+    val tm = engine.transformManager
+    val ti = tm.getInstance(entity)
+    if (ti == 0) return null
+
+    val nodeWorld = tm.getWorldTransform(ti, nodeWorldScratchF)
+    val wx = nodeWorld[0] * offsetX + nodeWorld[4] * offsetY + nodeWorld[8] * offsetZ + nodeWorld[12]
+    val wy = nodeWorld[1] * offsetX + nodeWorld[5] * offsetY + nodeWorld[9] * offsetZ + nodeWorld[13]
+    val wz = nodeWorld[2] * offsetX + nodeWorld[6] * offsetY + nodeWorld[10] * offsetZ + nodeWorld[14]
+
+    val viewD = camera.getViewMatrix(viewScratchD)
+    // Use Filament's OpenGL [-1, +1] finite-far culling projection matrix so NDC Z matches
+    // Web (`-1` near .. `+1` far) and far-plane clipping stays active.
+    val projD = camera.getCullingProjectionMatrix(projScratch)
+    val vpD = XRSpatialMath.mat4Multiply(projD, viewD, vpScratchD)
+    for (i in 0 until 16) vpScratchF[i] = vpD[i].toFloat()
+    return XRSpatialPanelMath.projectWorldPoint(
+      wx,
+      wy,
+      wz,
+      vpScratchF,
+      viewportWidth.toFloat(),
+      viewportHeight.toFloat(),
+    )
   }
 
   // ---- Dynamic meshes ---------------------------------------------------------------------------

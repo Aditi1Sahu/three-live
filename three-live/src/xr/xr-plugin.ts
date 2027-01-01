@@ -45,7 +45,13 @@ import {
   registerXRExtras,
   type XRExtrasProvider,
 } from './xr-registry';
-import {XRSpatialSlotManager} from './xr-spatial-slot';
+import {
+  projectSceneNodeToScreen,
+  XRSpatialSlotManager,
+  type ProjectedScreenPoint,
+  type SpatialPanelHandle,
+  type SpatialPanelSpec,
+} from './xr-spatial-slot';
 import {getMeshXRTraits, XRTraitSystem, type XRPose6DoF} from './xr-traits';
 
 /** The finger tap behind `hit` in model space, where scene physics runs. */
@@ -172,9 +178,10 @@ export class XRHostController {
   public hasActiveWork(viewer: any): boolean {
     if (this.simulator?.active) return true;
     if (this.transitionController?.active) return true;
-    if (this.slotManager.hasSlots) return true;
+    if (this.slotManager.hasDynamicWork()) return true;
     const meshes: any[] = viewer?.meshes || [];
     for (let i = 0; i < meshes.length; i++) {
+      if (meshes[i]?.isSpatialSlot) continue;
       if (getMeshXRTraits(meshes[i])) return true;
     }
     if (typeof this.host?.querySelector === 'function') {
@@ -205,6 +212,10 @@ export class XRHostController {
           position: xrCameraContext.headPositionLocal,
         }
       : baseHeadPose;
+
+    this.slotManager.updateAnchoredTransforms(viewer, headPose, (mesh) =>
+      this.traitSystem.isGrabbing(mesh),
+    );
 
     const handPoses = {
       ...this.inputManager.getHandPoses(),
@@ -660,6 +671,71 @@ export const xrEnginePlugin: ThreeLivePlugin = {
         return getXRHostController(this).enterSpatialAR(
           sourceOverride,
           forceFallback,
+        );
+      },
+    },
+    mountSpatialPanel: {
+      writable: true,
+      value(
+        this: any,
+        spec: SpatialPanelSpec,
+        element: HTMLElement,
+        customViewer?: any,
+      ): SpatialPanelHandle {
+        const ctrl = getXRHostController(this);
+        ctrl.slotManager.onPanelTraitsChanged = (mesh) =>
+          ctrl.traitSystem.clearFollowOffset(mesh);
+        return ctrl.slotManager.mountPanel(
+          spec,
+          element,
+          ctrl.getViewer(customViewer),
+        );
+      },
+    },
+    updateSpatialPanel: {
+      writable: true,
+      value(
+        this: any,
+        id: string,
+        patch: Partial<Omit<SpatialPanelSpec, 'id'>>,
+        customViewer?: any,
+      ): boolean {
+        const ctrl = getXRHostController(this);
+        ctrl.slotManager.onPanelTraitsChanged = (mesh) =>
+          ctrl.traitSystem.clearFollowOffset(mesh);
+        return ctrl.slotManager.updatePanel(
+          id,
+          patch,
+          ctrl.getViewer(customViewer),
+        );
+      },
+    },
+    unmountSpatialPanel: {
+      writable: true,
+      value(this: any, id: string, customViewer?: any): boolean {
+        const ctrl = getXRHostController(this);
+        return ctrl.slotManager.unmountPanel(id, ctrl.getViewer(customViewer));
+      },
+    },
+    getSpatialPanels: {
+      writable: true,
+      value(this: any) {
+        return getXRHostController(this).slotManager.listPanels();
+      },
+    },
+    projectNodeToScreen: {
+      writable: true,
+      value(
+        this: any,
+        nodeName: string,
+        offset?: [number, number, number],
+        customViewer?: any,
+      ): ProjectedScreenPoint | null {
+        const ctrl = getXRHostController(this);
+        return projectSceneNodeToScreen(
+          ctrl.getViewer(customViewer),
+          nodeName,
+          offset,
         );
       },
     },
