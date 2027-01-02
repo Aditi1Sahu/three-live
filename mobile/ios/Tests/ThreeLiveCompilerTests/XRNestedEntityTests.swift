@@ -81,5 +81,15 @@
       assertNear(stand.position, [2, 0, 0])
       assertNear(box.position, [2, 0, 0])
     }
+
+    /// glTF color factors are linear. This is Three.js's `0xc27129`.
+    func testColorFactorsAreLinear() throws {
+      let color = XRLiveRealityKitSession.colorFromLinear([0.539_479, 0.165_132, 0.022_174, 0.5])
+      let parts = try XCTUnwrap(color.cgColor.components)
+      XCTAssertEqual(parts.count, 4)
+      for (part, want) in zip(parts, [0xc2 / 255.0, 0x71 / 255.0, 0x29 / 255.0, 0.5]) {
+        XCTAssertEqual(Double(part), want, accuracy: 0.002)
+      }
+    }
   }
 #endif

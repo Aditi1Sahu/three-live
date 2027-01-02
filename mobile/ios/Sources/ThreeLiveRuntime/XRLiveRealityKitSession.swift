@@ -1213,11 +1213,8 @@
           let livePos =
             lightDef.nodeIndex.map { XRSpatialMath.decompose(session.worldMatrix(of: $0)).translation }
             ?? lightDef.position
-          let color = XRPlatformColor(
-            red: Self.srgbComponent(resolved.color.x),
-            green: Self.srgbComponent(resolved.color.y),
-            blue: Self.srgbComponent(resolved.color.z),
-            alpha: 1.0)
+          let color = Self.colorFromLinear(
+            SIMD4<Float>(resolved.color.x, resolved.color.y, resolved.color.z, 1))
           let decayScale = Self.decayRadiusScale(resolved.decay)
           if lightDef.type == "directional" {
             let dirLight: DirectionalLight
@@ -1532,11 +1529,8 @@
             let wantsLocalShadow =
               (lightDef.type == "spot" || lightDef.type == "point")
               && activeLocalShadowSet.contains(lightIdx)
-            let color = XRPlatformColor(
-              red: Self.srgbComponent(lightDef.color.x),
-              green: Self.srgbComponent(lightDef.color.y),
-              blue: Self.srgbComponent(lightDef.color.z),
-              alpha: 1.0)
+            let color = Self.colorFromLinear(
+              SIMD4<Float>(lightDef.color.x, lightDef.color.y, lightDef.color.z, 1))
             switch lightDef.type {
             case "directional":
               let dirLight = DirectionalLight()
@@ -2380,12 +2374,20 @@
 
     private static let studioMetallicScale: Float = 0.68
 
-    /// Compiled scenes carry Three.js hex colors as sRGB `hex / 255` factors, which
-    /// `XRPlatformColor(red:green:blue:alpha:)` (`UIColor` / `NSColor`) expects directly and
-    /// RealityKit linearizes internally, so components are only clamped here.
+    /// An sRGB component as `XRPlatformColor(red:green:blue:alpha:)` takes it. RealityKit makes it
+    /// linear itself.
     private static func srgbComponent(_ value: Float) -> CGFloat {
       let c = max(0, min(1, value.isFinite ? value : 0))
       return CGFloat(c)
+    }
+
+    /// A glTF color factor, which is linear, as a color.
+    static func colorFromLinear(_ c: SIMD4<Float>) -> XRPlatformColor {
+      func encode(_ value: Float) -> Float {
+        let v = max(0, min(1, value.isFinite ? value : 0))
+        return Float(XRLivePostProcessing.linearToSrgb(Double(v)))
+      }
+      return platformColor(SIMD4<Float>(encode(c.x), encode(c.y), encode(c.z), c.w))
     }
 
     private static func effectiveMetallic(_ metallic: Float) -> Float {
@@ -2411,7 +2413,7 @@
     }
 
     private static func recolored(_ material: Material, _ state: XRMaterialState) -> Material {
-      let base = platformColor(state.baseColorFactor)
+      let base = colorFromLinear(state.baseColorFactor)
       let calMetallic = effectiveMetallic(state.metallicFactor)
       let calRoughness = max(
         0.04, min(1, state.roughnessFactor.isFinite ? state.roughnessFactor : 0.5))
@@ -2424,7 +2426,7 @@
         // premultiplied). Colors clamp to [0, 1], so carry the HDR scale in `emissiveIntensity`.
         let (eColor, eIntensity) = Self.emissiveColorAndIntensity(state.emissiveFactor)
         pbr.emissiveColor = PhysicallyBasedMaterial.EmissiveColor(
-          color: platformColor(SIMD4<Float>(eColor.x, eColor.y, eColor.z, 1)),
+          color: colorFromLinear(SIMD4<Float>(eColor.x, eColor.y, eColor.z, 1)),
           texture: pbr.emissiveColor.texture)
         pbr.emissiveIntensity = eIntensity
         // Only alpha-masked materials carry a threshold; leave blended / opaque ones alone.

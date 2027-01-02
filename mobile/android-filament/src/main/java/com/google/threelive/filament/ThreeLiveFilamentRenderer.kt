@@ -1147,17 +1147,14 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     metallicFactor: Float,
     roughnessFactor: Float,
   ) {
-    val r = srgbToLinear(baseColorFactor.getOrElse(0) { 1f })
-    val g = srgbToLinear(baseColorFactor.getOrElse(1) { 1f })
-    val b = srgbToLinear(baseColorFactor.getOrElse(2) { 1f })
+    // glTF color factors are linear, which is what Filament takes.
+    val r = baseColorFactor.getOrElse(0) { 1f }
+    val g = baseColorFactor.getOrElse(1) { 1f }
+    val b = baseColorFactor.getOrElse(2) { 1f }
     val a = baseColorFactor.getOrElse(3) { 1f }.coerceIn(0f, 1f)
-    val e0 = emissiveFactor.getOrElse(0) { 0f }.coerceAtLeast(0f)
-    val e1 = emissiveFactor.getOrElse(1) { 0f }.coerceAtLeast(0f)
-    val e2 = emissiveFactor.getOrElse(2) { 0f }.coerceAtLeast(0f)
-    val eScale = maxOf(1f, e0, e1, e2)
-    val er = srgbToLinear(e0 / eScale) * eScale
-    val eg = srgbToLinear(e1 / eScale) * eScale
-    val eb = srgbToLinear(e2 / eScale) * eScale
+    val er = emissiveFactor.getOrElse(0) { 0f }.coerceAtLeast(0f)
+    val eg = emissiveFactor.getOrElse(1) { 0f }.coerceAtLeast(0f)
+    val eb = emissiveFactor.getOrElse(2) { 0f }.coerceAtLeast(0f)
     // [emissiveFactor] is the effective (KHR_materials_emissive_strength-premultiplied) emission,
     // so neutralize gltfio's separate `emissiveStrength` parameter to avoid applying it twice.
     val calMetallic = effectiveMetallic(metallicFactor)
@@ -1193,7 +1190,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val li = lm.getInstance(entity)
       if (li == 0) continue
       if (color != null && color.size >= 3) {
-        lm.setColor(li, srgbToLinear(color[0]), srgbToLinear(color[1]), srgbToLinear(color[2]))
+        lm.setColor(li, color[0], color[1], color[2])
       }
       if (intensity != null && intensity.isFinite()) {
         lm.setIntensity(li, filamentLightIntensity(pl.type, intensity.coerceAtLeast(0f)))

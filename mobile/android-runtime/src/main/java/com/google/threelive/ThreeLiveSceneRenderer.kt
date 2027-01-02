@@ -146,8 +146,7 @@ interface ThreeLiveSceneRenderer {
 
   /**
    * Updates a glTF material's PBR factors on every primitive that uses it. Colors are the factors
-   * as stored in the compiled glTF (Three.js colors are sRGB `hex / 255`); renderers convert them
-   * to their shading space.
+   * as stored in the glTF, which are linear, not sRGB.
    */
   fun setMaterialFactors(
     materialIndex: Int,
