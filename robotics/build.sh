@@ -15,9 +15,10 @@
 
 # Builds the optional robotics native library (`three-live-robotics-core`) for one or more platforms:
 #
-#   robotics/build.sh android   JNI .so libraries in robotics/android/src/main/jniLibs/
-#   robotics/build.sh ios       robotics/ios/ThreeLiveRobotics.xcframework (macOS with Xcode only)
-#   robotics/build.sh host      robotics/dist/host/ (JNI cdylib for JVM unit tests on this host)
+#   robotics/build.sh android           JNI .so libraries in robotics/android/src/main/jniLibs/
+#   robotics/build.sh prebuilt-android  Download prebuilt JNI .so libraries from the pinned release
+#   robotics/build.sh ios               robotics/ios/ThreeLiveRobotics.xcframework (macOS with Xcode only)
+#   robotics/build.sh host              robotics/dist/host/ (JNI cdylib for JVM unit tests on this host)
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -77,6 +78,21 @@ arm64-v8a aarch64-linux-android aarch64-linux-android26-clang
 armeabi-v7a armv7-linux-androideabi armv7a-linux-androideabi26-clang
 x86_64 x86_64-linux-android x86_64-linux-android26-clang
 ABIS
+}
+
+# For JitPack, which has no Rust. The version is set for all libraries in build_android_aar.sh.
+prebuilt-android() {
+  local version out="robotics/android/src/main/jniLibs" work
+  version="$(sed -n 's/^PREBUILT_JNI_VERSION="\(.*\)"$/\1/p' scripts/build_android_aar.sh)"
+  [[ -n "${version}" ]] || { echo "error: could not read PREBUILT_JNI_VERSION from scripts/build_android_aar.sh." >&2; exit 1; }
+  work="$(mktemp -d)"
+  work_dirs+=("${work}")
+  curl -fsSL --retry 5 -o "${work}/robotics.aar" \
+    "https://github.com/google/three-live/releases/download/${version}/three-live-robotics-release.aar"
+  unzip -q "${work}/robotics.aar" 'jni/*' -d "${work}"
+  rm -rf -- "${out}"
+  mkdir -p -- "$(dirname "${out}")"
+  mv -- "${work}/jni" "${out}"
 }
 
 ios() {
@@ -152,7 +168,7 @@ host() {
 [[ $# -gt 0 ]] || { sed -n 's/^# \{0,1\}//p' "robotics/build.sh" | sed -n '/^Builds/,$p' >&2; exit 2; }
 for platform in "$@"; do
   case "${platform}" in
-    android|ios|host) "${platform}" ;;
-    *) echo "error: unknown platform '${platform}'; use android, ios, or host." >&2; exit 2 ;;
+    android|prebuilt-android|ios|host) "${platform}" ;;
+    *) echo "error: unknown platform '${platform}'; use android, prebuilt-android, ios, or host." >&2; exit 2 ;;
   esac
 done
