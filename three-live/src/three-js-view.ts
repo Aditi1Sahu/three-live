@@ -2487,6 +2487,7 @@ export class ThreeJsView implements WebSceneRenderer {
             if ((obj as THREE.Mesh).isMesh) {
               const m = obj as THREE.Mesh;
               ensureInstancedBounds(m);
+              const rawUd = {...m.userData};
               const [gltfNodeIndex, gltfNode] = setupMeshShadow(
                 m,
                 associations,
@@ -2498,11 +2499,6 @@ export class ThreeJsView implements WebSceneRenderer {
                 false,
                 root,
               );
-              const extras =
-                gltfNode?.extras ??
-                (m.userData && Object.keys(m.userData).length > 0
-                  ? m.userData
-                  : undefined);
 
               const posAttr = m.geometry?.getAttribute?.('position');
               const normAttr = m.geometry?.getAttribute?.('normal');
@@ -2530,6 +2526,7 @@ export class ThreeJsView implements WebSceneRenderer {
               const obj3d = group ?? m;
               let entry = this.meshes[this.meshes.length - 1];
               if (entry?.object3d !== obj3d) {
+                const raw = group ? {...rawUd, ...group.userData} : rawUd;
                 entry = {
                   name: obj3d.name || gltfNode?.name || `mesh_${this.meshes.length}`,
                   nodeIndex: gltfNodeIndex,
@@ -2538,7 +2535,9 @@ export class ThreeJsView implements WebSceneRenderer {
                   meshParts: group && [],
                   // `syncWorldMatrices()` below fills in the matrices.
                   normalMatrix: new Float32Array(9),
-                  extras,
+                  extras:
+                    gltfNode?.extras ??
+                    (Object.keys(raw).length > 0 ? raw : undefined),
                   userData: group ? {...m.userData, ...group.userData} : m.userData,
                   primitives: [],
                 };
@@ -6616,7 +6615,7 @@ export class ThreeJsView implements WebSceneRenderer {
       modelNormal = [_triN.x, _triN.y, _triN.z];
     }
 
-    const extras = sanitizeSelectionExtras(m.userData);
+    const extras = sanitizeSelectionExtras(entry?.userData ?? m.userData);
     const instanceId =
       typeof hit.instanceId === 'number' &&
       Number.isInteger(hit.instanceId) &&

@@ -724,6 +724,15 @@ function readObjectWorldPos(
   return e ? [e[12], e[13], e[14]] : [0, 0, 0];
 }
 
+// tslint:disable-next-line:no-any
+function findMeshByName(viewer: any, name: unknown): any {
+  if (typeof name !== 'string' || !name) return undefined;
+  const byName = (m?: {name?: string}) => m?.name === name;
+  return (
+    viewer.meshes?.find(byName)?.object3d ?? viewer.meshObjects?.find(byName)
+  );
+}
+
 const followHostImpl: FollowCameraHost = {
   follow(viewer, target) {
     if (
@@ -737,7 +746,7 @@ const followHostImpl: FollowCameraHost = {
     }
     if (typeof target === 'string' && target.length > 0) {
       followNodeNames.set(viewer, target);
-      const m = viewer.meshObjects?.find((obj: {name?: string}) => obj.name === target);
+      const m = findMeshByName(viewer, target);
       if (m) {
         viewer.followTarget = readObjectWorldPos(m);
         viewer.updateCameraTransform?.();
@@ -761,7 +770,7 @@ const followHostImpl: FollowCameraHost = {
     ) {
       const nodeName = followNodeNames.get(viewer);
       if (!nodeName) return;
-      const m = viewer.meshObjects?.find((obj: {name?: string}) => obj.name === nodeName);
+      const m = findMeshByName(viewer, nodeName);
       if (!m) return;
       viewer.followTarget = readObjectWorldPos(m);
       viewer.updateCameraTransform?.();
@@ -813,13 +822,11 @@ export function applyMeshTransforms(viewer: any, transforms: any): void {
         name: k,
       }));
   for (const item of entries) {
-    const byName = (m?: {name?: string}) => m?.name === item.name;
     const mesh =
       typeof item.meshIndex === 'number'
         ? (viewer.meshes?.[item.meshIndex]?.object3d ??
           viewer.meshObjects?.[item.meshIndex])
-        : (viewer.meshes?.find(byName)?.object3d ??
-          viewer.meshObjects?.find(byName));
+        : findMeshByName(viewer, item.name);
     if (!mesh) continue;
     if (Array.isArray(item.position) && item.position.length === 3) {
       mesh.position.set(item.position[0], item.position[1], item.position[2]);

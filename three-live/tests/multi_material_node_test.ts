@@ -24,7 +24,7 @@ import {ThreePostProcessingControllerCore} from '../src/postprocessing-core';
 import {entryMeshes} from '../src/renderer-adapter';
 import {THREE} from '../src/three-author';
 import {ThreeJsView} from '../src/three-js-view';
-import {applyMeshTransforms} from '../src/view-xr-hosts';
+import {applyMeshTransforms, installFollowHost} from '../src/view-xr-hosts';
 import {XRHeightfieldPhysics} from '../src/xr/xr-physics';
 import {computeMeshBottomOffset} from '../src/xr/xr-traits';
 
@@ -109,6 +109,28 @@ async function main(): Promise<void> {
     'applyMeshTransforms by node name moves all parts of a multi-material mesh',
   );
 
+  // followHost resolves and re-tracks multi-material node names.
+  installFollowHost();
+  view.follow('sofa');
+  check(
+    Array.isArray(v.followTarget) &&
+      near(v.followTarget[0], 5) &&
+      near(v.followTarget[1], 0) &&
+      near(v.followTarget[2], -1),
+    'follow by node name resolves a multi-material mesh',
+  );
+  applyMeshTransforms(v, {sofa: {position: [7, 1, -2]}});
+  view.frameFollow();
+  check(
+    Array.isArray(v.followTarget) &&
+      near(v.followTarget[0], 7) &&
+      near(v.followTarget[1], 1) &&
+      near(v.followTarget[2], -2),
+    'frameFollow updates followTarget for a multi-material mesh',
+  );
+  view.follow(null);
+  applyMeshTransforms(v, {sofa: {position: [5, 0, -1]}});
+
   // Moving the entry moves every part.
   entry.transform[12] = 3;
   v.syncMeshesToThree();
@@ -128,6 +150,26 @@ async function main(): Promise<void> {
     'each part points at the entry for hit tests',
   );
   check(v.meshes[entries('lamp')[0].object3d.userData.__tlMeshIndex]?.name === 'lamp', 'later meshes keep the right index');
+  const origRaycastRaw = v.raycastRaw;
+  const part0 = entryMeshes(entry)[0];
+  let hit: any = null;
+  v.raycastRaw = () => ({
+    hit: {point: new THREE.Vector3(3, 0, -1), face: null, distance: 1},
+    mesh: part0,
+    meshIndex: part0.userData.__tlMeshIndex,
+    rect: {left: 0, top: 0, width: 320, height: 240},
+  });
+  try {
+    hit = view.raycastFromScreenPoint(160, 120);
+  } finally {
+    v.raycastRaw = origRaycastRaw;
+  }
+  check(
+    hit?.meshName === 'sofa' &&
+      hit?.extras?.xr?.grab === true &&
+      hit?.extras?.__tlMeshIndex === undefined,
+    'raycastFromScreenPoint returns sanitized parent-node extras for a multi-material part',
+  );
 
   // Hide and show.
   entry.visible = false;
@@ -176,6 +218,39 @@ async function main(): Promise<void> {
   check(isSectionCapEligible(entry, data.gltf), 'so does one with a glass part');
   for (const m of entryMeshes(entry)) m.material.transparent = true;
   check(!isSectionCapEligible(entry, data.gltf), 'an object made only of glass does not');
+
+  // entry.extras omits internal __tl* fields and falls back to merged group.userData
+  // when gltfNode.extras is absent.
+  const hasTlKey = (obj: unknown): boolean =>
+    Boolean(obj && Object.keys(obj as object).some((k) => k.startsWith('__tl')));
+  check(
+    !hasTlKey(entries('lamp')[0].extras),
+    `a mesh without extras does not inherit __tl* tags (got ${JSON.stringify(entries('lamp')[0].extras)})`,
+  );
+  const stripped = {
+    ...data,
+    gltf: {
+      ...data.gltf,
+      nodes: data.gltf.nodes?.map((n: any) => {
+        const copy = {...n};
+        delete copy.extras;
+        return copy;
+      }),
+    },
+  };
+  const view2 = new ThreeJsView(makeHost(), makeHost(), {autoStart: false});
+  await view2.loadGLBData(stripped);
+  const sofa2 = (view2 as any).meshes.find((m: any) => m.name === 'sofa');
+  const lamp2 = (view2 as any).meshes.find((m: any) => m.name === 'lamp');
+  check(
+    sofa2?.extras?.xr?.grab === true && sofa2?.extras?.__tlMeshIndex === undefined,
+    'extras fallback merges group.userData without __tl* tags when gltfNode.extras is absent',
+  );
+  check(
+    !hasTlKey(lamp2?.extras) && !hasTlKey(sofa2?.extras),
+    `extras fallback omits __tl* tags (lamp=${JSON.stringify(lamp2?.extras)}, sofa=${JSON.stringify(sofa2?.extras)})`,
+  );
+  view2.dispose();
 
   view.dispose();
   console.log(`multi_material_node_test: ${passed} passed, ${failed} failed`);
