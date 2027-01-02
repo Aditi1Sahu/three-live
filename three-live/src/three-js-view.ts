@@ -2321,28 +2321,24 @@ export class ThreeJsView implements WebSceneRenderer {
 
     // Enforce HostSceneLimits (e.g. SANDBOX_HOST_SCENE_LIMITS) before GPU upload
     if (limits && this.gltf) {
-      const meshCount = Array.isArray(this.gltf.meshes)
-        ? this.gltf.meshes.length
-        : 0;
-      const texCount = Array.isArray(this.gltf.images)
-        ? this.gltf.images.length
-        : 0;
-      if (meshCount > limits.maxMeshes) {
-        throw new Error(
-          `Scene exceeds maxMeshes limit (${meshCount} > ${limits.maxMeshes})`,
-        );
-      }
-      if (texCount > limits.maxTextures) {
-        throw new Error(
-          `Scene exceeds maxTextures limit (${texCount} > ${limits.maxTextures})`,
-        );
-      }
+      const checkLimit = (
+        k: 'maxMeshes' | 'maxTextures' | 'maxVertices' | 'maxIndices',
+        v: number,
+      ) => {
+        if (v > limits[k]) {
+          throw new Error(`Scene exceeds ${k} limit (${v} > ${limits[k]})`);
+        }
+      };
+      const meshes = Array.isArray(this.gltf.meshes) ? this.gltf.meshes : [];
+      const images = Array.isArray(this.gltf.images) ? this.gltf.images : [];
+      checkLimit('maxMeshes', meshes.length);
+      checkLimit('maxTextures', images.length);
       let totalVerts = 0;
       let totalIndices = 0;
       const accessors = Array.isArray(this.gltf.accessors)
         ? this.gltf.accessors
         : [];
-      for (const mesh of this.gltf.meshes ?? []) {
+      for (const mesh of meshes) {
         for (const prim of mesh.primitives ?? []) {
           const posIdx = prim.attributes?.POSITION;
           if (typeof posIdx === 'number' && accessors[posIdx]) {
@@ -2353,16 +2349,8 @@ export class ThreeJsView implements WebSceneRenderer {
           }
         }
       }
-      if (totalVerts > limits.maxVertices) {
-        throw new Error(
-          `Scene exceeds maxVertices limit (${totalVerts} > ${limits.maxVertices})`,
-        );
-      }
-      if (totalIndices > limits.maxIndices) {
-        throw new Error(
-          `Scene exceeds maxIndices limit (${totalIndices} > ${limits.maxIndices})`,
-        );
-      }
+      checkLimit('maxVertices', totalVerts);
+      checkLimit('maxIndices', totalIndices);
     }
 
     // Gate external glTF image/buffer URIs synchronously before handing to GLTFLoader.
@@ -6617,9 +6605,7 @@ export class ThreeJsView implements WebSceneRenderer {
 
     const extras = sanitizeSelectionExtras(entry?.userData ?? m.userData);
     const instanceId =
-      typeof hit.instanceId === 'number' &&
-      Number.isInteger(hit.instanceId) &&
-      hit.instanceId >= 0
+      Number.isInteger(hit.instanceId) && (hit.instanceId as number) >= 0
         ? hit.instanceId
         : undefined;
     const rawInstanceIds = m.userData?.instanceIds;
