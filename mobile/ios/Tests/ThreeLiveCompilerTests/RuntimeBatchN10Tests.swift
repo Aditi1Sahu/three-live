@@ -99,4 +99,90 @@ final class RuntimeBatchN10Tests: XCTestCase {
     XCTAssertNil(noInst?.instanceId)
     XCTAssertNil(noInst?.instanceTag)
   }
+
+  func testAnimationTransportControllerPlayPauseSeekSpeedLoopAndClipSwitch() {
+    var ctrl = XRAnimationTransportController()
+    XCTAssertEqual(ctrl.snapshot().activeIndex, -1)
+    XCTAssertFalse(ctrl.step(dt: 0.5))
+
+    ctrl.setClips(
+      [
+        XRAnimationClipDescriptor(name: "Standard Drive", duration: 4.0),
+        XRAnimationClipDescriptor(name: "Slow Inspect", duration: 10.0),
+      ],
+      defaultIndex: 0,
+      autoPlay: false
+    )
+    XCTAssertEqual(ctrl.snapshot().activeName, "Standard Drive")
+    XCTAssertFalse(ctrl.snapshot().playing)
+    XCTAssertFalse(ctrl.step(dt: 0.5))
+
+    // Play + speed + wrap on loop.
+    ctrl.setPlaying(true)
+    ctrl.setSpeed(2.0)
+    XCTAssertTrue(ctrl.step(dt: 1.5))
+    XCTAssertEqual(ctrl.currentTimeSec, 3.0, accuracy: 1e-6)
+    XCTAssertTrue(ctrl.step(dt: 1.0))
+    XCTAssertEqual(ctrl.currentTimeSec, 1.0, accuracy: 1e-6)
+
+    // Pause preserves timestamp; paused seek clamps cleanly; resume continues from seeked time.
+    ctrl.setPlaying(false)
+    XCTAssertFalse(ctrl.step(dt: 0.5))
+    XCTAssertEqual(ctrl.currentTimeSec, 1.0, accuracy: 1e-6)
+    ctrl.seek(to: 2.5)
+    XCTAssertEqual(ctrl.currentTimeSec, 2.5, accuracy: 1e-6)
+    ctrl.setPlaying(true)
+    XCTAssertEqual(ctrl.currentTimeSec, 2.5, accuracy: 1e-6)
+
+    // Non-looping clamps at duration and auto-pauses; re-playing from end restarts at 0.
+    ctrl.setLoop(false)
+    ctrl.setSpeed(1.0)
+    XCTAssertTrue(ctrl.step(dt: 3.0))
+    XCTAssertEqual(ctrl.currentTimeSec, 4.0, accuracy: 1e-6)
+    XCTAssertFalse(ctrl.playing)
+    ctrl.setPlaying(true)
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    XCTAssertTrue(ctrl.playing)
+
+    // Clip switch resets time to 0 and preserves or overrides playing state.
+    XCTAssertTrue(ctrl.selectClip(named: "Slow Inspect", autoPlay: false))
+    XCTAssertEqual(ctrl.activeIndex, 1)
+    XCTAssertEqual(ctrl.durationSec, 10.0, accuracy: 1e-6)
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    XCTAssertFalse(ctrl.playing)
+    XCTAssertFalse(ctrl.selectClip(named: "Missing"))
+
+    // Speed clamps to [0.1, 4.0] and handles non-finite inputs safely.
+    ctrl.setSpeed(99.0)
+    XCTAssertEqual(ctrl.speed, 4.0, accuracy: 1e-6)
+    ctrl.setSpeed(0.01)
+    XCTAssertEqual(ctrl.speed, 0.1, accuracy: 1e-6)
+    ctrl.setSpeed(.nan)
+    XCTAssertEqual(ctrl.speed, 1.0, accuracy: 1e-6)
+
+    // Zero-duration & non-finite duration/overflow edge cases (m5).
+    ctrl.setClips([XRAnimationClipDescriptor(name: "Zero", duration: .nan)], defaultIndex: 0, autoPlay: true)
+    XCTAssertEqual(ctrl.durationSec, 0.0, accuracy: 1e-6)
+    ctrl.seek(to: 5.0)
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    ctrl.setLoop(false)
+    XCTAssertTrue(ctrl.step(dt: 0.5))
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+    XCTAssertFalse(ctrl.playing)
+
+    ctrl.setClips([XRAnimationClipDescriptor(name: "Safe", duration: 2.0)], defaultIndex: 0, autoPlay: true)
+    ctrl.setSpeed(4.0)
+    XCTAssertFalse(ctrl.step(dt: .greatestFiniteMagnitude))
+    XCTAssertEqual(ctrl.currentTimeSec, 0.0, accuracy: 1e-6)
+
+    // externalAnimationTransportControlled gates session.step animationCurrentTime advance (M1).
+    let session = makeSession()
+    session.setAnimationDuration(4.0)
+    session.setAnimationCurrentTime(1.25)
+    session.externalAnimationTransportControlled = true
+    session.step(dt: 0.5)
+    XCTAssertEqual(session.animationCurrentTime, 1.25, accuracy: 1e-6)
+    session.evaluatePointerAnimation(clipIndex: 0, timeSec: 2.75)
+    XCTAssertEqual(session.animationCurrentTime, 2.75, accuracy: 1e-6)
+  }
 }

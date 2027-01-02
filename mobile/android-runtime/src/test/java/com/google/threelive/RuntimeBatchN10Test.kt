@@ -114,4 +114,92 @@ class RuntimeBatchN10Test {
     assertNull(noInst!!.instanceId)
     assertNull(noInst.instanceTag)
   }
+
+  @Test
+  fun animationTransportControllerPlayPauseSeekSpeedLoopAndClipSwitch() {
+    val ctrl = AnimationTransportController()
+    assertEquals(-1, ctrl.snapshot().activeIndex)
+    assertFalse(ctrl.step(0.5))
+
+    ctrl.setClips(
+      listOf(
+        AnimationClipDescriptor("Standard Drive", 4.0),
+        AnimationClipDescriptor("Slow Inspect", 10.0),
+      ),
+      defaultIndex = 0,
+      autoPlay = false,
+    )
+    assertEquals("Standard Drive", ctrl.snapshot().activeName)
+    assertFalse(ctrl.snapshot().playing)
+    assertFalse(ctrl.step(0.5))
+
+    // Play + speed + wrap on loop.
+    ctrl.setPlaying(true)
+    ctrl.setSpeed(2.0)
+    assertTrue(ctrl.step(1.5))
+    assertEquals(3.0, ctrl.currentTimeSec, 1e-6)
+    assertTrue(ctrl.step(1.0))
+    assertEquals(1.0, ctrl.currentTimeSec, 1e-6)
+
+    // Pause preserves timestamp; paused seek clamps cleanly; resume continues from seeked time.
+    ctrl.setPlaying(false)
+    assertFalse(ctrl.step(0.5))
+    assertEquals(1.0, ctrl.currentTimeSec, 1e-6)
+    ctrl.seek(2.5)
+    assertEquals(2.5, ctrl.currentTimeSec, 1e-6)
+    ctrl.setPlaying(true)
+    assertEquals(2.5, ctrl.currentTimeSec, 1e-6)
+
+    // Non-looping clamps at duration and auto-pauses; re-playing from end restarts at 0.
+    ctrl.setLoop(false)
+    ctrl.setSpeed(1.0)
+    assertTrue(ctrl.step(3.0))
+    assertEquals(4.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+    ctrl.setPlaying(true)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertTrue(ctrl.playing)
+
+    // Clip switch resets time to 0 and preserves or overrides playing state.
+    assertTrue(ctrl.selectClip("Slow Inspect", autoPlay = false))
+    assertEquals(1, ctrl.activeIndex)
+    assertEquals(10.0, ctrl.durationSec, 1e-6)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+    assertFalse(ctrl.selectClip("Missing"))
+
+    // Speed clamps to [0.1, 4.0] and handles non-finite inputs safely.
+    ctrl.setSpeed(99.0)
+    assertEquals(4.0, ctrl.speed, 1e-6)
+    ctrl.setSpeed(0.01)
+    assertEquals(0.1, ctrl.speed, 1e-6)
+    ctrl.setSpeed(Double.NaN)
+    assertEquals(1.0, ctrl.speed, 1e-6)
+
+    // Zero-duration & non-finite duration/overflow edge cases (m5).
+    ctrl.setClips(listOf(AnimationClipDescriptor("Zero", Double.NaN)), defaultIndex = 0, autoPlay = true)
+    assertEquals(0.0, ctrl.durationSec, 1e-6)
+    ctrl.seek(5.0)
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    ctrl.setLoop(false)
+    assertTrue(ctrl.step(0.5))
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+    assertFalse(ctrl.playing)
+
+    ctrl.setClips(listOf(AnimationClipDescriptor("Safe", 2.0)), defaultIndex = 0, autoPlay = true)
+    ctrl.setSpeed(4.0)
+    assertFalse(ctrl.step(Double.MAX_VALUE))
+    assertEquals(0.0, ctrl.currentTimeSec, 1e-6)
+
+    // externalAnimationTransportControlled gates session.step animationCurrentTime advance (M7).
+    val session = makeSession()
+    val pose = XRPose(floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f, 1f))
+    session.setAnimationDuration(4.0)
+    session.setAnimationCurrentTime(1.25)
+    session.externalAnimationTransportControlled = true
+    session.step(0.5, pose)
+    assertEquals(1.25, session.animationCurrentTime, 1e-6)
+    session.evaluatePointerAnimation(0, 2.75)
+    assertEquals(2.75, session.animationCurrentTime, 1e-6)
+  }
 }
