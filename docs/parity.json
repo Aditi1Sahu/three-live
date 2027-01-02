@@ -524,6 +524,25 @@
       }
     },
     {
+      "id": "attr:camera-framing",
+      "category": "attribute",
+      "name": "<three-live camera-framing>",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/camera_framing_optical_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/OrbitControlsBloomTests.swift"
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/OrbitControlsBloomTest.kt"
+        }
+      }
+    },
+    {
       "id": "attr:selected-meshes",
       "category": "attribute",
       "name": "<three-live selected-meshes>",
@@ -2379,6 +2398,27 @@
           "status": "supported",
           "test": "mobile/android-runtime/src/test/java/com/google/threelive/CameraBookmarksTest.kt",
           "notes": "Native Android runtime provides BookmarkController natively without a separate web-bundle split."
+        }
+      }
+    },
+    {
+      "id": "bundle:three-live-framing.min.js",
+      "category": "bundle",
+      "name": "three-live-framing.min.js",
+      "platforms": {
+        "web": {
+          "status": "supported",
+          "test": "three-live/tests/camera_framing_optical_test.ts"
+        },
+        "ios": {
+          "status": "supported",
+          "test": "mobile/ios/Tests/ThreeLiveCompilerTests/OrbitControlsBloomTests.swift",
+          "notes": "Native iOS runtime provides optical framing in XROrbitCameraState natively without a separate web-bundle split."
+        },
+        "android": {
+          "status": "supported",
+          "test": "mobile/android-runtime/src/test/java/com/google/threelive/OrbitControlsBloomTest.kt",
+          "notes": "Native Android runtime provides optical framing in OrbitCameraState natively without a separate web-bundle split."
         }
       }
     },

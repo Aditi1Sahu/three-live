@@ -84,6 +84,7 @@ bundles and entry points.
 | `generate-schema` | `boolean` | `three-live-viewer`+ | Adds Schema.org `3DModel` JSON-LD for `src` (and `ios-src`) to `<head>`. |
 | `animation-crossfade-duration` | `number` | `three-live-viewer`+ | Crossfade in milliseconds when `animation-name` changes (default `300`). |
 | `camera-fit-fill` | `number \| string` | `three-live-viewer`+ | Target viewport-fill fraction (`0.1`–`0.98`, percentage like `"72%"`, or `"auto"`) for perspective 8-corner AABB auto-framing whenever `camera-orbit` omits an explicit radius (respects FOV, aspect ratio, orbit angles, `camera-target`, and `boundsIgnore`). |
+| `camera-framing` | `"bounds" \| "optical"` | `three-live-viewer`+ | Initial vertical auto-framing target when `camera-target` is omitted: `"bounds"` (default, aims at 3D AABB center matching `<model-viewer>`) or `"optical"` (centers projected per-mesh AABB vertically for the initial orbit elevation). |
 | `selected-meshes` | `string` | `three-live-viewer`+ | Single sub-mesh name or JSON array of mesh names (e.g. `'["a","b"]'`) to highlight. |
 | `camera-controls` | `boolean` | `three-live-viewer`+ | Enables interactive orbit/pan/zoom camera controls (disabled by default unless `camera-controls` is present, matching `<model-viewer>`). |
 | `ar` | `boolean` | `three-live-viewer`+ | Enables the augmented reality launcher button. |
@@ -129,7 +130,7 @@ bundles and entry points.
 
 ### Complete `<three-live>` Attribute & Opt-In Plugin Index
 
-Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attributes**), plugin attribute observers (**53 plugin attributes**), and [`docs/parity.json`](parity.json).
+Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attributes**), plugin attribute observers (**54 plugin attributes**), and [`docs/parity.json`](parity.json).
 
 #### Opt-In Plugins & Sidecar Bundles
 
@@ -152,6 +153,7 @@ Extracted directly from `ThreeLiveElement.observedAttributes` (**94 core attribu
 | `three-live/interactivity` | `three-live-interactivity.min.js` | — | Khronos `KHR_interactivity` behavior-graph VM and pointer hover host (opt-in for `three-live-viewer` / `three-live`). |
 | `three-live/extra-model` | `three-live-extra-model.min.js` | — | `<extra-model>` multi-model composition and GLB merger (opt-in for `three-live-viewer`; bundled in `three-live`, `three-live/full`, `three-live/webgpu`, and `three-live/view`). |
 | `three-live/bookmarks` | `three-live-bookmarks.min.js` | `bookmarks-ui` | Mode-aware camera bookmarks (`threeLive.bookmarks`), `[`/`]` keyboard stepping, and collapsible `Views` popover (`bookmarks-ui`). |
+| `three-live/framing` | `three-live-framing.min.js` | `camera-framing` | Opt-in 2D optical vertical camera centering (`camera-framing="optical"`, default `"bounds"`). |
 | `three-live/layers` | `three-live-layers.min.js` | `layers-ui`, `hidden-layers`, `solo-layer` | Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel. |
 | `three-live/robotics` | `three-live-robotics.min.js` | `robotics-ui`, `robotics-frames`, `robotics-recording`, `robotics-replay-ui` | Optional URDF/MJCF articulated robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and stateless `.tlrec` v1 / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles; [guide](robotics.md)). |
 | `three-live/section` | `three-live-section.min.js` | `section-axis`, `section-offset`, `section-ui`, `section-plane` | Axis-aligned section-plane controller and optional interactive `section-ui` slider. |
@@ -288,6 +290,7 @@ Cross-platform columns (`✓` / `—`) reflect [`docs/parity.json`](parity.json)
 | `interact-distance` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
 | `auto-open-doors` | `three-live/walkthrough` (`three-live-walkthrough.min.js`) | ✓ | — | — |
 | `bookmarks-ui` | `three-live/bookmarks` (`three-live-bookmarks.min.js`) | ✓ | — | — |
+| `camera-framing` | `three-live/framing` (`three-live-framing.min.js`) | ✓ | ✓ | ✓ |
 | `layers-ui` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `hidden-layers` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |
 | `solo-layer` | `three-live/layers` (`three-live-layers.min.js`) | ✓ | — | — |

@@ -524,4 +524,54 @@ class OrbitControlsBloomTest {
     assertEquals("30deg 88.5deg 23.1m", merged.cameraOrbit)
     assertEquals("60deg", merged.maxFieldOfView)
   }
+
+  @Test
+  fun opticalCameraFramingCentersWideBaseAndRespectsDefaults() {
+    fun boxCorners(x0: Double, y0: Double, z0: Double, x1: Double, y1: Double, z1: Double): List<Double> {
+      val out = ArrayList<Double>(24)
+      for (k in 0 until 8) {
+        out.add(if ((k and 1) != 0) x1 else x0)
+        out.add(if ((k and 2) != 0) y1 else y0)
+        out.add(if ((k and 4) != 0) z1 else z0)
+      }
+      return out
+    }
+    // Espresso-like shape: wide base pedestal + narrower upper body.
+    val corners = (
+      boxCorners(-1.12, -0.60, -1.04, 1.12, -0.52, 1.20) +
+      boxCorners(-0.35, -0.52, -0.25, 0.35, 0.56, 0.25)
+    ).toDoubleArray()
+
+    val cam = OrbitCameraState()
+    assertEquals("bounds", cam.cameraFraming)
+    cam.setBounds(doubleArrayOf(0.0, -0.02, 0.08), 1.26)
+    cam.setOpticalFramingCorners(corners)
+    // Default "bounds" keeps target at 3D boundsCenter.
+    assertEquals(-0.02, cam.target()[1], 1e-6)
+    val baseFramingRadius = cam.framingRadius
+
+    // "optical" shifts target.y downward so the wide base and narrower top center vertically.
+    cam.setCameraFraming("optical")
+    val optY = cam.target()[1]
+    assertTrue("expected optical target.y < -0.10, got $optY", optY < -0.10 && optY > -0.45)
+    assertEquals("optical framing must not inflate framingRadius", baseFramingRadius, cam.framingRadius, 1e-6)
+    assertFalse("optical framing keeps hasCustomTarget false", cam.hasCustomTarget)
+
+    // Panning then resetCamera returns to the optical target.
+    cam.pan(10.0, -20.0, 800.0, nowMs = 100L)
+    assertTrue(cam.hasCustomTarget)
+    cam.resetCamera()
+    assertFalse(cam.hasCustomTarget)
+    assertEquals(optY, cam.target()[1], 1e-6)
+
+    // Explicit camera-target overrides optical framing.
+    cam.applyOptions(ThreeLiveCameraOptions(cameraTarget = "0m 0.5m 0m"))
+    assertEquals(0.5, cam.target()[1], 1e-6)
+    cam.applyOptions(ThreeLiveCameraOptions())
+    assertEquals(optY, cam.target()[1], 1e-6)
+
+    // Switching back to "bounds" restores boundsCenter.
+    cam.setCameraFraming("bounds")
+    assertEquals(-0.02, cam.target()[1], 1e-6)
+  }
 }

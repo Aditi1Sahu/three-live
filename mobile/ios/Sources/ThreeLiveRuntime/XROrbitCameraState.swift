@@ -287,6 +287,9 @@ public struct XROrbitCameraState: Sendable {
   private var targetPhi = XROrbitCameraState.defaultPhi
   private var targetDistance = 3.0
   private var customTarget: SIMD3<Double>?
+  private var opticalTarget: SIMD3<Double>?
+  private var framingCorners: [SIMD3<Double>] = []
+  private var cameraFramingMode: String = "bounds"
   private var initialCustomTarget: SIMD3<Double>?
   private var followTarget: SIMD3<Double>?
   /// Follow framing (`phi` radians, distance) kept across `apply(_:)`.
@@ -344,10 +347,12 @@ public struct XROrbitCameraState: Sendable {
     followFrame = nil
     turntable = 0
     customTarget = initialCustomTarget
+    updateOpticalTarget()
     fieldOfViewDeg = min(maximumFieldOfViewDeg, max(minimumFieldOfViewDeg, framedFieldOfViewDeg))
     targetTheta = clampTheta(initialTheta ?? Self.defaultTheta)
     targetPhi = clampPhi(initialPhi ?? Self.defaultPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
+    updateOpticalTarget()
     snap()
   }
 
@@ -406,6 +411,7 @@ public struct XROrbitCameraState: Sendable {
     customTarget = initialCustomTarget
     applyLimits(o.minCameraOrbit, o.maxCameraOrbit)
     applyOrbit(o.cameraOrbit)
+    updateOpticalTarget()
     // A sim follow camera keeps its framing when host camera options change.
     if let f = followFrame {
       targetPhi = clampPhi(f.phi)
@@ -490,6 +496,7 @@ public struct XROrbitCameraState: Sendable {
     targetTheta = clampTheta(initialTheta ?? targetTheta)
     targetPhi = clampPhi(initialPhi ?? targetPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
+    updateOpticalTarget()
     snap()
   }
 
@@ -497,6 +504,90 @@ public struct XROrbitCameraState: Sendable {
   /// widening; non-finite or non-positive values fall back to `1`.
   public mutating func setIdealAspect(_ value: Double) {
     idealAspect = (value.isFinite && value > 0) ? value : 1
+  }
+
+  /// Active vertical auto-framing mode: `"bounds"` (default) or `"optical"`.
+  public var cameraFraming: String { cameraFramingMode }
+
+  /// Sets vertical auto-framing (`"optical"` centers projected per-mesh AABB vertically; default `"bounds"`).
+  public mutating func setCameraFraming(_ mode: String?) {
+    let next = (mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "optical")
+      ? "optical" : "bounds"
+    if cameraFramingMode == next { return }
+    cameraFramingMode = next
+    updateOpticalTarget()
+  }
+
+  /// Supplies world-space per-mesh AABB corners for `"optical"` framing.
+  public mutating func setOpticalFramingCorners(_ corners: [SIMD3<Double>]) {
+    framingCorners = corners
+    updateOpticalTarget()
+  }
+
+  private var defaultTarget: SIMD3<Double> { customTarget ?? opticalTarget ?? boundsCenter }
+
+  private mutating func updateOpticalTarget() {
+    guard cameraFramingMode == "optical", customTarget == nil, !framingCorners.isEmpty,
+      boundsRadius > 1e-6
+    else {
+      opticalTarget = nil
+      return
+    }
+    let th = clampTheta(initialTheta ?? Self.defaultTheta)
+    let ph = clampPhi(initialPhi ?? Self.defaultPhi) // elevation above horizon
+    let d = clampDistance(resolvedInitialDistance)
+    let cosP = cos(ph)
+    let sinP = sin(ph)
+    guard abs(cosP) >= 1e-4, d.isFinite, d > 1e-4 else {
+      opticalTarget = nil
+      return
+    }
+    let sinT = sin(th)
+    let cosT = cos(th)
+    let dx = cosP * sinT
+    let dy = sinP
+    let dz = cosP * cosT
+    let ux = -sinP * sinT
+    let uy = cosP
+    let uz = -sinP * cosT
+    let cx = boundsCenter.x
+    let cy = boundsCenter.y
+    let cz = boundsCenter.z
+    var minY = Double.greatestFiniteMagnitude
+    var maxY = -Double.greatestFiniteMagnitude
+    for p in framingCorners {
+      if p.y < minY { minY = p.y }
+      if p.y > maxY { maxY = p.y }
+    }
+    guard minY.isFinite, maxY.isFinite else {
+      opticalTarget = nil
+      return
+    }
+    var ty = cy
+    for _ in 0..<3 {
+      let ex = cx + d * dx
+      let ey = ty + d * dy
+      let ez = cz + d * dz
+      var minR = Double.greatestFiniteMagnitude
+      var maxR = -Double.greatestFiniteMagnitude
+      for p in framingCorners {
+        let vx = p.x - ex
+        let vy = p.y - ey
+        let vz = p.z - ez
+        let depth = -(vx * dx + vy * dy + vz * dz)
+        if depth <= 1e-4 {
+          opticalTarget = nil
+          return
+        }
+        let r = (vx * ux + vy * uy + vz * uz) / depth
+        if r < minR { minR = r }
+        if r > maxR { maxR = r }
+      }
+      let mid = 0.5 * (minR + maxR)
+      if abs(mid) < 1e-4 { break }
+      ty = min(maxY, max(minY, ty + (mid * d) / uy))
+    }
+    opticalTarget = abs(ty - cy) > 1e-4 ? SIMD3<Double>(cx, ty, cz) : nil
   }
 
   /// Whether an explicit `camera-target` is active.
@@ -691,7 +782,7 @@ public struct XROrbitCameraState: Sendable {
     let st = sin(theta)
     let ct = cos(theta)
     let delta = SIMD3<Double>(-ct * dx - cp * st * dy, sp * dy, st * dx - cp * ct * dy) * k
-    var v = (customTarget ?? boundsCenter) + delta - boundsCenter
+    var v = defaultTarget + delta - boundsCenter
     let len = simd_length(v)
     if len > boundsRadius { v *= boundsRadius / len }
     customTarget = boundsCenter + v
@@ -751,7 +842,7 @@ public struct XROrbitCameraState: Sendable {
   }
 
   /// The orbit target (the follow target, else `camera-target`, else the bounds center).
-  public var target: SIMD3<Double> { followTarget ?? customTarget ?? boundsCenter }
+  public var target: SIMD3<Double> { followTarget ?? defaultTarget }
 
   /// `target + distance × (cosφ sinθ, sinφ, cosφ cosθ)`.
   public var eye: SIMD3<Double> {
@@ -761,7 +852,7 @@ public struct XROrbitCameraState: Sendable {
   /// Turntable pivot: the camera target (`camera-target`, else `boundsCenter`), so auto-rotate
   /// spins the model in place under the camera like `<model-viewer>`. A follow target is excluded
   /// (following stops auto-rotate).
-  public var turntablePivot: SIMD3<Double> { customTarget ?? boundsCenter }
+  public var turntablePivot: SIMD3<Double> { defaultTarget }
 
   /// Column-major turntable model matrix (rotation about +Y through `turntablePivot`).
   public var turntableMatrix: simd_float4x4 {

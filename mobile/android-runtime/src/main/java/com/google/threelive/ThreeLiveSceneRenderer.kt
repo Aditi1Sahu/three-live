@@ -54,6 +54,9 @@ interface ThreeLiveSceneRenderer {
   /** Applies camera options (orbit, target, field of view, limits, auto-rotate, controls). */
   fun setCameraOptions(options: ThreeLiveCameraOptions)
 
+  /** Sets vertical auto-framing (`"optical"` or default `"bounds"`, matching Web `camera-framing`). */
+  fun setCameraFraming(mode: String?) {}
+
   /**
    * Resets the camera pose to the active scene/host default framing, target, and FOV (parity with
    * Web `resetCamera()` and iOS `XROrbitCameraState`).

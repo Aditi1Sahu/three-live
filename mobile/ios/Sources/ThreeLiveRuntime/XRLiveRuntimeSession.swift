@@ -4212,6 +4212,29 @@ public final class XRLiveRuntimeSession {
     )
   }
 
+  /// Collects world-space bounding-box corners of all visible mesh nodes (excluding `boundsIgnore`,
+  /// falling back to all visible meshes) for optical vertical framing.
+  public func sceneFramingCorners() -> [SIMD3<Double>] {
+    var corners: [SIMD3<Double>] = []
+    var allCorners: [SIMD3<Double>] = []
+    for i in 0..<nodes.count {
+      guard isEffectivelyVisible(i), let local = localBounds(forNode: i) else { continue }
+      let m = sceneMatrix(of: i)
+      let ignored = isBoundsIgnored(i)
+      for c in 0..<8 {
+        let lx = (c & 1) != 0 ? local.max.x : local.min.x
+        let ly = (c & 2) != 0 ? local.max.y : local.min.y
+        let lz = (c & 4) != 0 ? local.max.z : local.min.z
+        let w = m * SIMD4<Float>(lx, ly, lz, 1)
+        let p = SIMD3<Double>(Double(w.x), Double(w.y), Double(w.z))
+        guard p.x.isFinite && p.y.isFinite && p.z.isFinite else { continue }
+        allCorners.append(p)
+        if !ignored { corners.append(p) }
+      }
+    }
+    return corners.isEmpty ? allCorners : corners
+  }
+
   /// Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from the transformed
   /// bounding-box corners of all visible mesh nodes, excluding `boundsIgnore` (with an all-visible
   /// fallback). Pass `target` when `camera-target` is set so the framing sphere and aspect are

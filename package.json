@@ -267,6 +267,11 @@
       "import": "./three-live/dist/three-live-bookmarks.js",
       "require": "./three-live/dist/three-live-bookmarks.cjs"
     },
+    "./framing": {
+      "types": "./three-live/dist/three-live-framing.d.ts",
+      "import": "./three-live/dist/three-live-framing.js",
+      "require": "./three-live/dist/three-live-framing.cjs"
+    },
     "./robotics": {
       "types": "./three-live/dist/three-live-robotics.d.ts",
       "import": "./three-live/dist/three-live-robotics.js",

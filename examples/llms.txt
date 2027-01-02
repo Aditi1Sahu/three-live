@@ -44,7 +44,7 @@ Key kit conventions (auto-synced from source):
 - `THREE.Interior.ShowerEnclosureGeometry` / `createShowerGroup` configure plumbing via `fixtures?: boolean | ShowerFixtureOptions` (`showerhead`, `handheld`, `valveStyle`, `bodyJets`; no standalone `ShowerFixtureGeometry`).
 - `THREE.Interior.LightFixtureGeometry` / `createLightFixtureGroup` and `BathAccessoryGeometry` (incl. `'floating-shelf'`) cover built-in lighting and bath hardware.
 
-## `<three-live>` Attributes & Opt-In Plugins (94 Core + 53 Plugin Attributes)
+## `<three-live>` Attributes & Opt-In Plugins (94 Core + 54 Plugin Attributes)
 
 - `three-live/studio` (`three-live-studio.min.js`)
 - `three-live/cad` (`three-live-cad.min.js`)
@@ -62,6 +62,7 @@ Key kit conventions (auto-synced from source):
 - `three-live/interactivity` (`three-live-interactivity.min.js`)
 - `three-live/extra-model` (`three-live-extra-model.min.js`)
 - `three-live/bookmarks` (`three-live-bookmarks.min.js`) — attrs: `bookmarks-ui`
+- `three-live/framing` (`three-live-framing.min.js`) — attrs: `camera-framing`
 - `three-live/layers` (`three-live-layers.min.js`) — attrs: `layers-ui`, `hidden-layers`, `solo-layer`
 - `three-live/robotics` (`three-live-robotics.min.js`) — attrs: `robotics-ui`, `robotics-frames`, `robotics-recording`, `robotics-replay-ui`
 - `three-live/section` (`three-live-section.min.js`) — attrs: `section-axis`, `section-offset`, `section-ui`, `section-plane`

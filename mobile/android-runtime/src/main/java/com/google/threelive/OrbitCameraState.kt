@@ -421,6 +421,9 @@ class OrbitCameraState {
   private var targetPhi = DEFAULT_PHI
   private var targetDistance = DEFAULT_DISTANCE
   private var customTarget: DoubleArray? = null
+  private var opticalTarget: DoubleArray? = null
+  private var framingCorners: DoubleArray? = null
+  private var cameraFramingMode: String = "bounds"
   private var initialCustomTarget: DoubleArray? = null
   private var followTarget: DoubleArray? = null
   /** Follow framing (`phi` radians, distance) kept across [applyOptions]. */
@@ -480,6 +483,9 @@ class OrbitCameraState {
     targetPhi = DEFAULT_PHI
     targetDistance = DEFAULT_DISTANCE
     customTarget = null
+    opticalTarget = null
+    framingCorners = null
+    cameraFramingMode = "bounds"
     initialCustomTarget = null
     followTarget = null
     followFrame = null
@@ -508,10 +514,12 @@ class OrbitCameraState {
     followFrame = null
     turntableRad = 0.0
     customTarget = initialCustomTarget?.copyOf()
+    updateOpticalTarget()
     fieldOfViewDeg = framedFieldOfViewDeg.coerceIn(minimumFieldOfViewDeg, maximumFieldOfViewDeg)
     targetTheta = clampTheta(initialTheta ?: DEFAULT_THETA)
     targetPhi = clampPhi(initialPhi ?: DEFAULT_PHI)
     targetDistance = clampDistance(resolvedInitialDistance)
+    updateOpticalTarget()
     snap()
   }
 
@@ -568,6 +576,7 @@ class OrbitCameraState {
     customTarget = initialCustomTarget?.copyOf()
     applyOrbitLimits(options.minCameraOrbit, options.maxCameraOrbit)
     applyCameraOrbit(options.cameraOrbit)
+    updateOpticalTarget()
     // A sim follow camera keeps its framing when host camera options change.
     followFrame?.let { f ->
       targetPhi = clampPhi(f[0])
@@ -632,6 +641,7 @@ class OrbitCameraState {
     targetTheta = clampTheta(initialTheta ?: targetTheta)
     targetPhi = clampPhi(initialPhi ?: targetPhi)
     targetDistance = clampDistance(resolvedInitialDistance)
+    updateOpticalTarget()
     snap()
   }
 
@@ -641,6 +651,94 @@ class OrbitCameraState {
    */
   fun setIdealAspect(value: Double) {
     idealAspect = if (value.isFinite() && value > 0.0) value else 1.0
+  }
+
+  /** Active vertical auto-framing mode: `"bounds"` (default) or `"optical"`. */
+  val cameraFraming: String
+    get() = cameraFramingMode
+
+  /** Sets vertical auto-framing (`"optical"` centers projected per-mesh AABB vertically; default `"bounds"`). */
+  fun setCameraFraming(mode: String?) {
+    val next = if (mode?.trim()?.lowercase() == "optical") "optical" else "bounds"
+    if (cameraFramingMode == next) return
+    cameraFramingMode = next
+    updateOpticalTarget()
+  }
+
+  /** Supplies packed world-space `[x, y, z, ...]` per-mesh AABB corners for `"optical"` framing. */
+  fun setOpticalFramingCorners(corners: DoubleArray?) {
+    framingCorners = if (corners != null && corners.size >= 3) corners else null
+    updateOpticalTarget()
+  }
+
+  private fun defaultTarget(): DoubleArray = customTarget ?: opticalTarget ?: boundsCenter
+
+  private fun updateOpticalTarget() {
+    val pts = framingCorners
+    if (cameraFramingMode != "optical" || customTarget != null || pts == null || !(boundsRadius > 1e-6)) {
+      opticalTarget = null
+      return
+    }
+    val th = clampTheta(initialTheta ?: DEFAULT_THETA)
+    val ph = clampPhi(initialPhi ?: DEFAULT_PHI) // elevation above horizon
+    val d = clampDistance(resolvedInitialDistance)
+    val cosP = cos(ph)
+    val sinP = sin(ph)
+    if (kotlin.math.abs(cosP) < 1e-4 || !d.isFinite() || d <= 1e-4) {
+      opticalTarget = null
+      return
+    }
+    val sinT = sin(th)
+    val cosT = cos(th)
+    val dx = cosP * sinT
+    val dy = sinP
+    val dz = cosP * cosT
+    val ux = -sinP * sinT
+    val uy = cosP
+    val uz = -sinP * cosT
+    val cx = boundsCenter[0]
+    val cy = boundsCenter[1]
+    val cz = boundsCenter[2]
+    var minY = Double.POSITIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
+    var j = 1
+    while (j < pts.size) {
+      val py = pts[j]
+      if (py < minY) minY = py
+      if (py > maxY) maxY = py
+      j += 3
+    }
+    if (!minY.isFinite() || !maxY.isFinite()) {
+      opticalTarget = null
+      return
+    }
+    var ty = cy
+    for (it in 0 until 3) {
+      val ex = cx + d * dx
+      val ey = ty + d * dy
+      val ez = cz + d * dz
+      var minR = Double.POSITIVE_INFINITY
+      var maxR = Double.NEGATIVE_INFINITY
+      var i = 0
+      while (i + 2 < pts.size) {
+        val vx = pts[i] - ex
+        val vy = pts[i + 1] - ey
+        val vz = pts[i + 2] - ez
+        val depth = -(vx * dx + vy * dy + vz * dz)
+        if (depth <= 1e-4) {
+          opticalTarget = null
+          return
+        }
+        val r = (vx * ux + vy * uy + vz * uz) / depth
+        if (r < minR) minR = r
+        if (r > maxR) maxR = r
+        i += 3
+      }
+      val mid = 0.5 * (minR + maxR)
+      if (kotlin.math.abs(mid) < 1e-4) break
+      ty = (ty + (mid * d) / uy).coerceIn(minY, maxY)
+    }
+    opticalTarget = if (kotlin.math.abs(ty - cy) > 1e-4) doubleArrayOf(cx, ty, cz) else null
   }
 
   /** Whether an explicit `camera-target` is active. */
@@ -787,7 +885,7 @@ class OrbitCameraState {
     val sp = cos(phi)
     val st = sin(theta)
     val ct = cos(theta)
-    val t = customTarget ?: boundsCenter
+    val t = defaultTarget()
     val c = boundsCenter
     var vx = t[0] + (-ct * dxPx - cp * st * dyPx) * k - c[0]
     var vy = t[1] + sp * dyPx * k - c[1]
@@ -904,7 +1002,7 @@ class OrbitCameraState {
 
   /** The orbit target: the follow target, else `camera-target`, else the bounds center. */
   fun target(out: DoubleArray = DoubleArray(3)): DoubleArray {
-    val c = followTarget ?: customTarget ?: boundsCenter
+    val c = followTarget ?: defaultTarget()
     out[0] = c[0]
     out[1] = c[1]
     out[2] = c[2]
@@ -971,13 +1069,13 @@ class OrbitCameraState {
    * (following stops auto-rotate).
    */
   val turntablePivot: DoubleArray
-    get() = (customTarget ?: boundsCenter).copyOf()
+    get() = defaultTarget().copyOf()
 
   /** Column-major model matrix of the turntable (rotation about +Y through [turntablePivot]). */
   fun turntableMatrix(out: FloatArray = FloatArray(16)): FloatArray {
     val c = cos(turntableRad)
     val s = sin(turntableRad)
-    val pivot = customTarget ?: boundsCenter
+    val pivot = defaultTarget()
     val cx = pivot[0]
     val cz = pivot[2]
     out.fill(0f)

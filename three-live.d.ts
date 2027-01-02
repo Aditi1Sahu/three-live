@@ -534,6 +534,15 @@ export {
   registerPluginLoader,
 } from './three-live/src/plugin';
 export {
+  collectFramingCorners,
+  FramingController,
+  framingPlugin,
+  parseCameraFraming,
+  solveOpticalTargetY,
+  type CameraFramingMode,
+  type FramingHostElement,
+} from './three-live/src/plugins/framing';
+export {
   BookmarksController,
   bookmarksPlugin,
   bookmarkToOrbitPose,

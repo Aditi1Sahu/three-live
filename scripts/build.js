@@ -1225,6 +1225,7 @@ async function buildThreeLive() {
   for (const [entry, outBase, iifeGlobal] of [
     ['src/layers.ts', 'three-live-layers', 'ThreeLiveLayers'],
     ['src/bookmarks.ts', 'three-live-bookmarks', 'ThreeLiveBookmarks'],
+    ['src/framing.ts', 'three-live-framing', 'ThreeLiveFraming'],
     ['src/robotics.ts', 'three-live-robotics', 'ThreeLiveRobotics'],
     ['src/section.ts', 'three-live-section', 'ThreeLiveSection'],
     ['src/explode.ts', 'three-live-explode', 'ThreeLiveExplode'],
@@ -1861,6 +1862,7 @@ async function buildThreeLive() {
   writeSandboxDeclarations(tlDist, rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-layers.d.ts'), rootDts);
   fs.writeFileSync(path.join(tlDist, 'three-live-bookmarks.d.ts'), rootDts);
+  fs.writeFileSync(path.join(tlDist, 'three-live-framing.d.ts'), rootDts);
   fs.writeFileSync(
     path.join(tlDist, 'three-live-robotics.d.ts'),
     [
@@ -3062,6 +3064,9 @@ async function buildThreeLive() {
       path.join(tlDist, 'three-live-bookmarks.min.js'),
       path.join(DIST_DIR, 'three-live-bookmarks.min.js'));
   fs.copyFileSync(
+      path.join(tlDist, 'three-live-framing.min.js'),
+      path.join(DIST_DIR, 'three-live-framing.min.js'));
+  fs.copyFileSync(
       path.join(tlDist, 'three-live-robotics.min.js'),
       path.join(DIST_DIR, 'three-live-robotics.min.js'));
   fs.copyFileSync(
@@ -3171,6 +3176,7 @@ function reportSizes() {
     {name: 'three-live-extra-model.min.js', budgetKb: '6'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
     {name: 'three-live-bookmarks.min.js', budgetKb: '7'},
+    {name: 'three-live-framing.min.js', budgetKb: '4', noTerserBudgetKb: '5'},
     {name: 'three-live-robotics.min.js', budgetKb: '24', noTerserBudgetKb: '25'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
@@ -3469,6 +3475,10 @@ function reportSizes() {
     if (text.includes('__tlBookmarksInstalled')) {
       failures.push(
           `dist/${name} unexpectedly bundles three-live-bookmarks (__tlBookmarksInstalled)`);
+    }
+    if (text.includes('__tlFramingInstalled')) {
+      failures.push(
+          `dist/${name} unexpectedly bundles three-live-framing (__tlFramingInstalled)`);
     }
     if (text.includes('__tlRoboticsInstalled')) {
       failures.push(

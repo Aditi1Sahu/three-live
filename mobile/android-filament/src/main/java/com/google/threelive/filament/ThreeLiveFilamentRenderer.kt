@@ -507,6 +507,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   override fun clear() {
     if (disposed) return
     cameraLensShift = 0.0f
+    orbit.setOpticalFramingCorners(null)
     lastSkyProbeNanos = 0L
     cachedSkyVisibility = 1.0
     clearReflectionProbeIndirectLights()
@@ -608,6 +609,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           )
         }
     orbit.setIdealAspect(idealAspect)
+    orbit.setOpticalFramingCorners(index.collectFramingCorners())
     val animCount = loaded.instance?.animator?.animationCount ?: 0
     val anim = loaded.instance?.animator
     val clipDescriptors =
@@ -1048,6 +1050,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val prev = hostCameraOptions
     hostCameraOptions = options
     applyHostCameraOptionsUpdate(orbit, prev, options, sceneIndex?.sceneCameraOptions)
+    orbit.snap()
+  }
+
+  override fun setCameraFraming(mode: String?) {
+    if (disposed) return
+    orbit.setCameraFraming(mode)
     orbit.snap()
   }
 

@@ -159,6 +159,14 @@ const PLUGIN_ATTR_SOURCES = [
     notes: 'Mode-aware camera bookmarks (`scenes[i].extras.threeLive.bookmarks`), `[`/`]` stepping, and compact `Views` popover (`bookmarks-ui`).',
   },
   {
+    bundle: 'three-live-framing.min.js',
+    importPath: 'three-live/framing',
+    file: 'three-live/src/plugins/framing.ts',
+    kind: 'const-array',
+    symbol: 'OBSERVED_ATTRS',
+    notes: 'Opt-in 2D optical vertical camera centering (`camera-framing="optical"`, default `"bounds"`).',
+  },
+  {
     bundle: 'three-live-layers.min.js',
     importPath: 'three-live/layers',
     file: 'three-live/src/plugins/layers.ts',
@@ -227,6 +235,7 @@ const SIDECAR_PLUGIN_DESCRIPTIONS = {
   'three-live-meshopt.min.js': 'Offline `EXT_meshopt_compression` decoder (`--compress=meshopt`).',
   'three-live-walkthrough.min.js': 'First-person walkthrough, free-flight, click-to-glide, collision, and remappable keyboard turning.',
   'three-live-bookmarks.min.js': 'Mode-aware camera bookmarks (`threeLive.bookmarks`), `[`/`]` keyboard stepping, and collapsible `Views` popover (`bookmarks-ui`).',
+  'three-live-framing.min.js': 'Opt-in 2D optical vertical camera centering (`camera-framing="optical"`, default `"bounds"`).',
   'three-live-layers.min.js': 'Named layer discovery, per-layer visibility/solo, part isolation, and collapsible `layers-ui` panel.',
   'three-live-robotics.min.js': 'Optional URDF/MJCF articulated robot FK, joint sliders (`robotics-ui`), named-frame triads (`robotics-frames`), and stateless `.tlrec` v1 / embedded-GLB recording replay (`robotics-recording`, `robotics-replay-ui`; 0 B in core bundles; [guide](robotics.md)).',
   'three-live-section.min.js': 'Axis-aligned section-plane controller and optional interactive `section-ui` slider.',

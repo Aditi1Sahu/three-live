@@ -356,4 +356,50 @@ final class OrbitControlsBloomTests: XCTestCase {
     XCTAssertEqual(overridden.cameraOrbit, "30deg 88.5deg 23.1m")
     XCTAssertEqual(overridden.maxFieldOfView, "60deg")
   }
+
+  func testOpticalCameraFramingCentersWideBaseAndRespectsDefaults() {
+    func boxCorners(
+      _ x0: Double, _ y0: Double, _ z0: Double,
+      _ x1: Double, _ y1: Double, _ z1: Double
+    ) -> [SIMD3<Double>] {
+      (0..<8).map { k in
+        SIMD3<Double>(
+          (k & 1) != 0 ? x1 : x0,
+          (k & 2) != 0 ? y1 : y0,
+          (k & 4) != 0 ? z1 : z0
+        )
+      }
+    }
+    let corners =
+      boxCorners(-1.12, -0.60, -1.04, 1.12, -0.52, 1.20)
+      + boxCorners(-0.35, -0.52, -0.25, 0.35, 0.56, 0.25)
+
+    var cam = XROrbitCameraState()
+    XCTAssertEqual(cam.cameraFraming, "bounds")
+    cam.setBounds(center: SIMD3<Double>(0, -0.02, 0.08), radius: 1.26)
+    cam.setOpticalFramingCorners(corners)
+    XCTAssertEqual(cam.target.y, -0.02, accuracy: 1e-6)
+    let baseRadius = cam.framingRadius
+
+    cam.setCameraFraming("optical")
+    let optY = cam.target.y
+    XCTAssertLessThan(optY, -0.10)
+    XCTAssertGreaterThan(optY, -0.45)
+    XCTAssertEqual(cam.framingRadius, baseRadius, accuracy: 1e-6)
+    XCTAssertFalse(cam.hasCustomTarget)
+
+    cam.pan(dx: 10, dy: -20, viewHeight: 800, now: 1.0)
+    XCTAssertTrue(cam.hasCustomTarget)
+    cam.resetCamera()
+    XCTAssertFalse(cam.hasCustomTarget)
+    XCTAssertEqual(cam.target.y, optY, accuracy: 1e-6)
+
+    cam.apply(XRCameraOptions(cameraTarget: "0m 0.5m 0m"))
+    XCTAssertEqual(cam.target.y, 0.5, accuracy: 1e-6)
+    cam.apply(XRCameraOptions())
+    XCTAssertEqual(cam.target.y, optY, accuracy: 1e-6)
+
+    cam.setCameraFraming("bounds")
+    XCTAssertEqual(cam.target.y, -0.02, accuracy: 1e-6)
+  }
 }

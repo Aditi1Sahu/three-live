@@ -1330,6 +1330,62 @@ constructor(
   }
 
   /**
+   * Collects packed world-space `[x, y, z, ...]` bounding-box corners of all visible mesh nodes
+   * (excluding `boundsIgnore`, falling back to all visible meshes). Returns `null` when empty.
+   */
+  fun collectFramingCorners(): DoubleArray? {
+    val corners = ArrayList<Double>()
+    val allCorners = ArrayList<Double>()
+    val chain = IntArray(64)
+    for (i in 0 until nodeCount) {
+      val mb = meshBounds.getOrNull(nodeMesh[i]) ?: continue
+      var cur = i
+      var depth = 0
+      var vis = true
+      var ignored = false
+      while (cur >= 0 && depth < chain.size) {
+        if (!nodeOwnVisible[cur]) {
+          vis = false
+          break
+        }
+        if (nodeBoundsIgnore[cur]) ignored = true
+        chain[depth++] = cur
+        cur = parents[cur]
+      }
+      if (!vis) continue
+      var world =
+        doubleArrayOf(
+          1.0, 0.0, 0.0, 0.0,
+          0.0, 1.0, 0.0, 0.0,
+          0.0, 0.0, 1.0, 0.0,
+          0.0, 0.0, 0.0, 1.0,
+        )
+      for (k in depth - 1 downTo 0) {
+        world = XRSpatialMath.mat4Multiply(world, nodeLocalMatrices[chain[k]], DoubleArray(16))
+      }
+      for (c in 0 until 8) {
+        val lx = if ((c and 1) != 0) mb[3] else mb[0]
+        val ly = if ((c and 2) != 0) mb[4] else mb[1]
+        val lz = if ((c and 4) != 0) mb[5] else mb[2]
+        val wx = world[0] * lx + world[4] * ly + world[8] * lz + world[12]
+        val wy = world[1] * lx + world[5] * ly + world[9] * lz + world[13]
+        val wz = world[2] * lx + world[6] * ly + world[10] * lz + world[14]
+        if (!wx.isFinite() || !wy.isFinite() || !wz.isFinite()) continue
+        allCorners.add(wx)
+        allCorners.add(wy)
+        allCorners.add(wz)
+        if (!ignored) {
+          corners.add(wx)
+          corners.add(wy)
+          corners.add(wz)
+        }
+      }
+    }
+    val pts = if (corners.isNotEmpty()) corners else allCorners
+    return if (pts.isNotEmpty()) pts.toDoubleArray() else null
+  }
+
+  /**
    * Computes `<model-viewer>`'s `idealAspect` (`ModelScene.updateFraming`) from the transformed
    * bounding-box corners of all visible mesh nodes (excluding `boundsIgnore`, with an all-visible
    * fallback). Returns `null` when no visible mesh declares `POSITION` accessor bounds.
