@@ -683,20 +683,6 @@ pocketLight.name = 'PocketLight';
 pocketLight.position.set(LIG_ORIGIN_M[0], LIG_ORIGIN_M[1] + 0.1, LIG_ORIGIN_M[2] + 0.45);
 scene.add(pocketLight);
 
-// --- Subtle Breathing Animation ---
-scene.userData.animate = (t) => {
-  const w = (t / 4.0) * Math.PI * 2;
-  const s = 1.0 + 0.025 * Math.sin(w);
-  pocketEnvelope.scale.set(1.22 * s, 0.96 * s, 0.94 * s);
-  ligandPivot.position.set(
-    LIG_ORIGIN_M[0],
-    LIG_ORIGIN_M[1] + 0.008 * Math.sin(w),
-    LIG_ORIGIN_M[2],
-  );
-};
-scene.userData.animationDuration = 4.0;
-scene.userData.animationFps = 12;
-
 // --- Embedded Studio Metadata ---
 scene.userData.threeLive = {
   title: 'Protein Complex',
@@ -711,7 +697,6 @@ scene.userData.threeLive = {
     rotationPerSecond: '10deg',
   },
   viewer: {
-    autoplay: true,
     toneMapping: 'aces',
     exposure: 'auto',
     iblNeutrality: 0.78,
