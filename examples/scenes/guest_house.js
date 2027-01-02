@@ -345,6 +345,8 @@ const M = {
 // 4. Scene Layers (7 required semantic layers)
 // ---------------------------------------------------------------------------
 const L_ROOF = makeLayer('Roof & Ceiling');
+L_ROOF.userData.walkable = false;
+L_ROOF.userData.xr = { navigable: 'blocked' };
 const L_WALLS = makeLayer('Exterior Walls');
 const L_OPENINGS = makeLayer('Windows & Doors');
 const L_FURN = makeLayer('Furniture');

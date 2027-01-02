@@ -2968,6 +2968,63 @@ check(
   );
   walkthroughPlugin.onElementDisconnected!(deepHost.host);
 
+  // Explicit-walkable scene with an untagged pitched roof above the floor:
+  // initStartPose must skip the roof (strictWalkable=true) and land on the floor at y=0,
+  // matching Android/iOS explicit-walkable filtering.
+  const taggedFloor = makeGpuMesh('Floor_F1', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+  (taggedFloor as any).userData = {walkable: true, xr: {navigable: 'walkable'}};
+  const untaggedRoof = makeGpuMesh('Roof_Shed', new THREE.BoxGeometry(12, 0.2, 12), {ty: 3.6});
+  const roofHost = makeMockHost({}, [taggedFloor, untaggedRoof], 12);
+  roofHost.viewer.bounds = {
+    min: [-6, -0.3, -6],
+    max: [6, 4.2, 6],
+    center: [0, 1.95, 0],
+    radius: 10,
+  };
+  walkthroughPlugin.onElementConnected!(roofHost.host);
+  walkthroughPlugin.onLoadModel!(roofHost.viewer);
+  roofHost.host.setNavigationMode!('walkthrough');
+  const roofPose = roofHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(roofPose.position[1] - 0) < 1e-3,
+    `Walk initStartPose skips untagged roof when scene has explicit walkable floor (got y=${roofPose.position[1].toFixed(3)})`,
+  );
+  const nonStrictHit = raycastWalkthroughScene(
+    roofHost.viewer.meshes,
+    [0, 5, 0],
+    [0, -1, 0],
+    10,
+    'walkable',
+    roofHost.viewer,
+  );
+  check(
+    nonStrictHit !== null && nonStrictHit.meshName === 'Roof_Shed',
+    `Default raycastWalkthroughScene still hits untagged roof for non-strict callers (got ${nonStrictHit?.meshName})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(roofHost.host);
+
+  // Blocked roof above an untagged floor (no explicit walkable tags anywhere):
+  // initStartPose skips the blocked roof and lands on the untagged floor at y=0.
+  const plainFloor = makeGpuMesh('PlainFloor', new THREE.BoxGeometry(10, 0.2, 10), {ty: -0.1});
+  const blockedRoof = makeGpuMesh('BlockedRoof', new THREE.BoxGeometry(12, 0.2, 12), {ty: 3.6});
+  (blockedRoof as any).userData = {walkable: false, xr: {navigable: 'blocked'}};
+  const blockedRoofHost = makeMockHost({}, [plainFloor, blockedRoof], 12);
+  blockedRoofHost.viewer.bounds = {
+    min: [-6, -0.3, -6],
+    max: [6, 4.2, 6],
+    center: [0, 1.95, 0],
+    radius: 10,
+  };
+  walkthroughPlugin.onElementConnected!(blockedRoofHost.host);
+  walkthroughPlugin.onLoadModel!(blockedRoofHost.viewer);
+  blockedRoofHost.host.setNavigationMode!('walkthrough');
+  const blockedRoofPose = blockedRoofHost.host.walkthroughController!.getPose();
+  check(
+    Math.abs(blockedRoofPose.position[1] - 0) < 1e-3,
+    `Walk initStartPose skips blocked roof above untagged floor (got y=${blockedRoofPose.position[1].toFixed(3)})`,
+  );
+  walkthroughPlugin.onElementDisconnected!(blockedRoofHost.host);
+
   // Bare Orbit -> Fly seeds BOTH yawDeg and clamped pitchDeg = phiDeg - 90
   const flyOrbitHost = makeMockHost({}, [handoffFloor], 10);
   flyOrbitHost.viewer.setCamera(45, 60, 6); // phi=60deg (polar) => pitch = 60 - 90 = -30deg (looking down)

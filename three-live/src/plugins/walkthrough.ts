@@ -1514,6 +1514,7 @@ export function raycastWalkthroughScene(
   maxDist: number,
   filter?: 'walkable' | 'wall' | 'solid' | 'all' | 'pick',
   viewer?: any,
+  strictWalkable?: boolean,
 ): WalkthroughRayHit | null {
   const ox = origin[0];
   const oy = origin[1];
@@ -1533,6 +1534,7 @@ export function raycastWalkthroughScene(
   const dy = dir[1] / dLen;
   const dz = dir[2] / dLen;
   const {limit: maxMeshTris, explicit: explicitMaxTris} = resolveCollisionMaxMeshTris(viewer);
+  const enforceExplicit = Boolean(strictWalkable) && sceneHasExplicitWalkable(viewer);
 
   let best: WalkthroughRayHit | null = null;
   let bestT = maxDist;
@@ -1556,7 +1558,9 @@ export function raycastWalkthroughScene(
         ? ny > 0.25
         : navHint === false || navHint === 'blocked'
           ? false
-          : ny > WALKABLE_NY;
+          : enforceExplicit
+            ? false
+            : ny > WALKABLE_NY;
     if (filter === 'walkable' && !isWalkable) return;
     if (filter === 'wall' && Math.abs(ny) > WALKABLE_NY) return;
     bestT = dist;
@@ -1592,7 +1596,10 @@ export function raycastWalkthroughScene(
       }
     }
     const navHint = resolveMeshNavHint(mesh, viewer?.gltf);
-    if (filter === 'walkable' && (navHint === false || navHint === 'blocked')) {
+    if (
+      filter === 'walkable' &&
+      (navHint === false || navHint === 'blocked' || (enforceExplicit && !isWalkableNav(navHint)))
+    ) {
       continue;
     }
     const isMergedBatch = xr.batched === true || name.startsWith('Batch_');
@@ -4144,7 +4151,8 @@ export class WalkthroughController {
         this.footPos = [c[0], minY, c[2]];
         // Cast downward from above the scene bounds to minY so sloped terrain,
         // basements, or foundation skirts below y=0 do not trap the start pose
-        // underground.
+        // underground. Pass strictWalkable=true (matching Android/iOS) so
+        // scenes with explicit walkable floors skip untagged roofs/ceilings.
         const rayStartY = Math.max(minY + 1.5, maxY + 0.5);
         const rayDist = Math.max(3.0, rayStartY - minY + 1.0);
         const hit = raycastWalkthroughScene(
@@ -4154,6 +4162,7 @@ export class WalkthroughController {
           rayDist,
           'walkable',
           viewer,
+          true,
         );
         if (hit) {
           this.footPos[1] = hit.point[1];
