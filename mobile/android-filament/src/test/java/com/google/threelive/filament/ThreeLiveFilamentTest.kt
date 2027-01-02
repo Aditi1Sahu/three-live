@@ -302,6 +302,27 @@ class ThreeLiveFilamentTest {
   }
 
   @Test
+  fun backgroundsThatTheToneMapperCantOutputSkipIt() {
+    fun of(mode: String, rgb: Int) =
+      floatArrayOf((rgb shr 16 and 255) / 255f, (rgb shr 8 and 255) / 255f, (rgb and 255) / 255f)
+        .let { it to ThreeLiveFilamentRenderer.backgroundFor(mode, it[0], it[1], it[2]) }
+    val opaque = com.google.android.filament.View.BlendMode.OPAQUE
+    val translucent = com.google.android.filament.View.BlendMode.TRANSLUCENT
+    for (rgb in listOf(0x0b1220, 0xf8fafc, 0xffffff, 0x3b82f6, 0x808080)) {
+      val (srgb, background) = of("neutral", rgb)
+      assertEquals(Integer.toHexString(rgb), opaque, background.blendMode)
+      val linear = ThreeLiveFilamentRenderer.clearLinearFor("neutral", srgb[0], srgb[1], srgb[2])
+      assertEquals(linear[2].toDouble(), background.clearColor[2], 1e-6)
+    }
+    for ((mode, rgb) in listOf("neutral" to 0x9fd3ff, "neutral" to 0xffe08a, "aces" to 0x808080, "agx" to 0x808080)) {
+      val (srgb, background) = of(mode, rgb)
+      assertEquals("$mode ${Integer.toHexString(rgb)}", translucent, background.blendMode)
+      for (i in 0..2) assertEquals(srgb[i].toDouble(), background.clearColor[i], 1e-6)
+      assertEquals(1.0, background.clearColor[3], 0.0)
+    }
+  }
+
+  @Test
   fun ambientOcclusionGtaoUsesFilamentNativeGtao() {
     val gtaoType =
       com.google.android.filament.View.AmbientOcclusionOptions.AmbientOcclusionType.GTAO

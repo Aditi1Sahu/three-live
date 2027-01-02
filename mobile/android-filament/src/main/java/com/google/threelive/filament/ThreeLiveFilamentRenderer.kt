@@ -55,6 +55,7 @@ import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
 import com.google.android.filament.ToneMapper
 import com.google.android.filament.VertexBuffer
+import com.google.android.filament.View as FilamentView
 import com.google.android.filament.Viewport
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
@@ -162,6 +163,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   /** Last host clear color (sRGB), re-applied when the tone mapper changes. */
   private var lastClearSrgb: FloatArray? = null
+  private var clearBackground: Background? = null
 
   private val appContext = context.applicationContext
   private val engine: Engine
@@ -624,7 +626,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     colorGrading = ColorGrading.Builder().toneMapper(toneMapperFor(normalized)).build(engine)
     filamentView.colorGrading = colorGrading
     engine.destroyColorGrading(prev)
-    // The clear color is pre-inverted through the active curve; recompute it for the new mode.
+    // How the background is drawn depends on the tone mapper.
     setClearColor(lastClearSrgb)
   }
 
@@ -1037,19 +1039,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     lastClearSrgb = rgba?.copyOf()
     // sRGB #0B1220 by default, Web's dark studio backdrop.
     val srgb = rgba?.takeIf { it.size >= 3 } ?: floatArrayOf(0.0431f, 0.0706f, 0.1255f, 1f)
-    val linearRgb = clearLinearFor(toneMappingMode, srgb[0], srgb[1], srgb[2])
+    clearBackground =
+      backgroundFor(toneMappingMode, srgb[0], srgb[1], srgb[2], srgb.getOrElse(3) { 1f })
+    applyBackground()
+  }
+
+  /** Draws [clearBackground], unless the camera image covers it. */
+  private fun applyBackground() {
+    val b = clearBackground ?: return
     renderer.clearOptions =
       Renderer.ClearOptions().apply {
         clear = true
-        // Pre-tonemapped linear HDR so the active tone mapper + sRGB OETF outputs `srgb`.
-        clearColor =
-          doubleArrayOf(
-            linearRgb[0].toDouble(),
-            linearRgb[1].toDouble(),
-            linearRgb[2].toDouble(),
-            srgb.getOrElse(3) { 1f }.toDouble(),
-          )
+        clearColor = b.clearColor
       }
+    filamentView.blendMode = if (arBackground == null) b.blendMode else FilamentView.BlendMode.OPAQUE
   }
 
   override fun setNodeTransform(
@@ -2107,6 +2110,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       }
     val background = FilamentArBackground(engine, scene, payload)
     arBackground = background
+    applyBackground()
     arPlaced = false
     arModelMatrix.fill(0f)
     arTracker = tracker
@@ -2157,6 +2161,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     arModelMatrix.fill(0f)
     arBackground?.destroy()
     arBackground = null
+    applyBackground()
     scene.skybox = daylightSkybox
     arLight = null
     arIndirectLight?.let {
@@ -4233,6 +4238,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   }
 
   companion object {
+    /** The brightest input that Filament's color grading table tells apart. */
+    private const val COLOR_GRADING_MAX = 55f
+
     private const val SUN_LUX = 90_000f
     private const val FILL_LUX = 28_000f
     private const val AMBIENT_LUX = 38_400f
@@ -4587,6 +4595,57 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         ToneMapperKind.LINEAR -> ToneMapper.Linear()
         ToneMapperKind.PBR_NEUTRAL -> ToneMapper.PBRNeutralToneMapper()
       }
+
+    /** How to draw a background color: see [backgroundFor]. */
+    internal class Background(val clearColor: DoubleArray, val blendMode: FilamentView.BlendMode)
+
+    /**
+     * How to clear the surface so that the screen shows the sRGB color `(r, g, b)`.
+     *
+     * In an opaque view, Filament tone maps the background along with the scene, so the clear color
+     * is run through the tone mapper backwards first. Not every color can be: PBR Neutral never
+     * outputs a bright, saturated one such as sky blue (`#9fd3ff`), which came out nearly white, and
+     * ACES and AgX have no cheap inverse. Those are drawn behind a translucent view instead, which
+     * leaves them alone. That isn't done for every color because glass that refracts what is behind
+     * it only sees what an opaque view draws.
+     */
+    internal fun backgroundFor(
+      mode: String,
+      r: Float,
+      g: Float,
+      b: Float,
+      alpha: Float = 1f,
+    ): Background {
+      val linear = clearLinearFor(mode, r, g, b)
+      val exact =
+        when (toneMapperKindFor(mode)) {
+          ToneMapperKind.LINEAR,
+          ToneMapperKind.GENERIC_REINHARD -> true
+          ToneMapperKind.PBR_NEUTRAL -> {
+            val limit = COLOR_GRADING_MAX
+            val shown =
+              pbrNeutralToneMap(
+                minOf(linear[0], limit),
+                minOf(linear[1], limit),
+                minOf(linear[2], limit),
+              )
+            floatArrayOf(r, g, b).withIndex().all { (i, c) ->
+              Math.abs(linearToSrgb(shown[i]) - c.coerceIn(0f, 1f)) < 0.01f
+            }
+          }
+          else -> false
+        }
+      val color = if (exact) linear else floatArrayOf(r, g, b)
+      return Background(
+        doubleArrayOf(
+          color[0].toDouble(),
+          color[1].toDouble(),
+          color[2].toDouble(),
+          alpha.toDouble(),
+        ),
+        if (exact) FilamentView.BlendMode.OPAQUE else FilamentView.BlendMode.TRANSLUCENT,
+      )
+    }
 
     /**
      * Pre-tonemapped linear clear color that the tone mapper for [mode] maps back to the display

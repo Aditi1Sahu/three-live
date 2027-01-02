@@ -190,16 +190,16 @@ class PrefabRenderer(shadows: Boolean = true) {
   /** Sets the sky color from an Android color int. Alpha is ignored. */
   fun setBackground(color: Int) {
     checkLive()
-    // The tone mapper also runs on the background, so undo it here to get this exact color.
-    val linear =
-      ThreeLiveFilamentRenderer.srgbToPbrNeutralClearLinear(
+    val background =
+      ThreeLiveFilamentRenderer.backgroundFor(
+        "neutral",
         Color.red(color) / 255f,
         Color.green(color) / 255f,
         Color.blue(color) / 255f,
       )
-    for (i in 0..2) clearOptions.clearColor[i] = linear[i].toDouble()
-    clearOptions.clearColor[3] = 1.0
+    clearOptions.clearColor = background.clearColor
     renderer.clearOptions = clearOptions
+    view.blendMode = background.blendMode
   }
 
   /**
