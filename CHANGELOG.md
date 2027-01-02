@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Metal and reflections on Android:** metal looked like gray plastic, and scenes without lights of their own were lit differently from web. Android now uses the same studio lighting as web, baked from the same source, so scenes look nearly the same on both. Every Android scene looks a little different after this.
 - **Material and light colors on Android and iOS:** colors were converted from sRGB to linear twice, which made them too dark and too strong. Orange looked red, and navy looked black. They now match web.
 - **Bright, colorful backgrounds on Android:** backgrounds such as sky blue (`#9fd3ff`) came out nearly white, because the tone mapper ran on them too. They now have the color you set, also with the `aces` and `agx` tone mappers.
 - **Objects with several materials move as one:** a mesh with more than one material was one entry per material in `viewer.meshes`, so grabbing it moved only the part that was hit, and snapping, handles, and physics used only that part. It is now one entry, named after its node, with all its `primitives`; `object3d` is the group that holds the parts, and `meshParts` lists them. Clicks report the node's name instead of a part name such as `sofa_1`.

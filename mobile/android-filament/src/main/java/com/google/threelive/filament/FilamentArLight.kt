@@ -78,7 +78,7 @@ internal class FilamentArLight {
     for (i in 0 until 3) color[i] = if (intensity > 1e-4f) rgb[i] / intensity else 1f
 
     val average = (sh[0] + sh[1] + sh[2]) / 3f * IRRADIANCE_FACTORS[0]
-    ambientScale = (average / STUDIO_AMBIENT).coerceIn(MIN_AMBIENT_SCALE, MAX_AMBIENT_SCALE)
+    ambientScale = (average / StudioEnvironment.irradiance[0]).coerceIn(MIN_AMBIENT_SCALE, MAX_AMBIENT_SCALE)
     for (band in 0 until 9) {
       val factor = IRRADIANCE_FACTORS[band] / ambientScale
       for (c in 0 until 3) irradiance[band * 3 + c] = sh[band * 3 + c] * factor
@@ -89,8 +89,6 @@ internal class FilamentArLight {
   companion object {
     const val SH_VALUES = 27
 
-    /** Mean of the first band of the studio environment's irradiance. */
-    private const val STUDIO_AMBIENT = 0.213f
     private const val MIN_AMBIENT_SCALE = 0.1f
     private const val MAX_AMBIENT_SCALE = 4f
 

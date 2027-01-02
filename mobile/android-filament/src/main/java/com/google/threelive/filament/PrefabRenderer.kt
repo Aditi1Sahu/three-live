@@ -120,7 +120,7 @@ class PrefabRenderer(shadows: Boolean = true) {
     indirectLight =
       IndirectLight.Builder()
         .reflections(reflections)
-        .irradiance(2, IRRADIANCE_SH)
+        .irradiance(3, StudioEnvironment.irradiance)
         .intensity(AMBIENT_LUX)
         .build(engine)
     scene.indirectLight = indirectLight
@@ -362,11 +362,7 @@ class PrefabRenderer(shadows: Boolean = true) {
     /** The camera exposure above turns 38,400 lux into 1.0, the unit the web renderer uses. */
     private const val LUX_PER_UNIT = 38_400f
     private const val SUN_LUX = 2f * LUX_PER_UNIT
-    private const val AMBIENT_LUX = LUX_PER_UNIT
-
-    /** Measured from the web renderer's sky light: the average, then how much +Y adds. */
-    private val IRRADIANCE_SH =
-      floatArrayOf(0.43f, 0.43f, 0.43f, 0.24f, 0.24f, 0.24f, 0f, 0f, 0f, 0f, 0f, 0f)
+    private const val AMBIENT_LUX = 0.45f * LUX_PER_UNIT
 
     private const val SHADOW_FAR = 60f
     private const val CAMERA_NEAR = 0.1

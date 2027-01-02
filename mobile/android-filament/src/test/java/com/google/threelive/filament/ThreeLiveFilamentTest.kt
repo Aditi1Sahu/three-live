@@ -22,6 +22,7 @@ import com.google.threelive.ThreeLiveCameraOptions
 import com.google.threelive.ThreeLiveRenderers
 import com.google.threelive.ThreeLiveSceneCameraOptions
 import com.google.threelive.XRLiveSceneCoreHelper
+import java.nio.ByteBuffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -147,27 +148,17 @@ class ThreeLiveFilamentTest {
     assertEquals(0.0497f, ThreeLiveFilamentRenderer.srgbToLinear(63f / 255f), 1e-3f)
     assertEquals(0.1119f, ThreeLiveFilamentRenderer.srgbToLinear(94f / 255f), 1e-3f)
 
-    // Calibrated metallic keeps diffuse body color while preserving specular reflection.
-    assertEquals(0.361f, ThreeLiveFilamentRenderer.effectiveMetallic(0.95f), 1e-3f)
-    assertEquals(0.038f, ThreeLiveFilamentRenderer.effectiveMetallic(0.10f), 1e-3f)
-
     // IEEE 754 binary16 encoding for 0.0, 0.5, 1.0, and 2.0.
     assertEquals(0.toShort(), ThreeLiveFilamentRenderer.floatToHalf(0f))
     assertEquals(0x3800.toShort(), ThreeLiveFilamentRenderer.floatToHalf(0.5f))
     assertEquals(0x3C00.toShort(), ThreeLiveFilamentRenderer.floatToHalf(1.0f))
     assertEquals(0x4000.toShort(), ThreeLiveFilamentRenderer.floatToHalf(2.0f))
 
-    // Studio cubemap buffer and contiguous face offsets across all 5 mip levels (32..2).
-    for (level in 0 until 5) {
-      val size = 32 shr level
-      val faceBytes = size * size * 8
-      val buf = ThreeLiveFilamentRenderer.buildStudioCubemapLevelBuffer(size, level / 4f)
-      assertEquals(6 * faceBytes, buf.remaining())
-      assertArrayEquals(
-        intArrayOf(0, faceBytes, 2 * faceBytes, 3 * faceBytes, 4 * faceBytes, 5 * faceBytes),
-        ThreeLiveFilamentRenderer.studioCubemapFaceOffsets(size),
-      )
-    }
+    // The offsets of a cubemap's faces.
+    assertArrayEquals(
+      intArrayOf(0, 2048, 4096, 6144, 8192, 10240),
+      ThreeLiveFilamentRenderer.studioCubemapFaceOffsets(16),
+    )
 
     // GltfSceneIndex parses material baseColorFactor, metallicFactor, and roughnessFactor.
     val index =
@@ -298,6 +289,26 @@ class ThreeLiveFilamentTest {
     for (i in 0 until 3) {
       val y = reinhard[i] / (1f + reinhard[i])
       assertEquals(srgb[i], ThreeLiveFilamentRenderer.linearToSrgb(y), 1e-3f)
+    }
+  }
+
+  @Test
+  fun studioIsWebs() {
+    val light = StudioEnvironment.irradiance
+    assertEquals(27, light.size)
+    // Measured from the web renderer: the average, and how much more comes from above.
+    assertEquals(0.95f, light[0], 0.03f)
+    assertEquals(0.54f, light[3], 0.03f)
+    fun texel(level: ByteBuffer, face: Int, size: Int, x: Int, y: Int): Short =
+      level.getShort(((face * size + y) * size + x) * 8)
+    var size = StudioEnvironment.SIZE
+    for (i in 0 until StudioEnvironment.LEVELS) {
+      val level = StudioEnvironment.level(i)
+      assertEquals(6 * size * size * 8, level.remaining())
+      // Lit from above: the ceiling is brighter than the floor. Half floats sort like integers.
+      assertTrue(texel(level, 2, size, size / 2, size / 2) > texel(level, 3, size, size / 2, size / 2))
+      assertEquals(0x3C00.toShort(), level.getShort(6))
+      size /= 2
     }
   }
 

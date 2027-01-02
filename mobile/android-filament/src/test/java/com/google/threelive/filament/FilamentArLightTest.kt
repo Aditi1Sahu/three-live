@@ -50,7 +50,7 @@ class FilamentArLightTest {
     val dark = FilamentArLight()
     dark.update(up, floatArrayOf(0f, 0f, 0f), evenRoom(0.05f), 1f)
     val bright = FilamentArLight()
-    bright.update(up, floatArrayOf(1f, 1f, 1f), evenRoom(0.5f), 1f)
+    bright.update(up, floatArrayOf(1f, 1f, 1f), evenRoom(2f), 1f)
     assertTrue(dark.ambientScale < 0.3f)
     assertTrue(bright.ambientScale > 2f)
     assertArrayEquals("no light keeps a neutral color", floatArrayOf(1f, 1f, 1f), dark.color, 0f)

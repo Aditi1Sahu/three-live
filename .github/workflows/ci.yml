@@ -235,6 +235,11 @@ jobs:
           diff -q llms.txt examples/llms.txt
           diff -q llms-full.txt examples/llms-full.txt
 
+      # Android's default lighting is baked from the web viewer's.
+      - name: Check that Android's studio lighting matches web
+        if: matrix.node-version == '22.x'
+        run: node scripts/bake_studio_environment.mjs --check
+
       - name: Build packages and bundles
         run: npm run build
 

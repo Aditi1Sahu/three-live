@@ -176,6 +176,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val fillLightEntity: Int
   private val studioCubemap: Texture
   private val indirectLight: IndirectLight
+
+  /** For scenes with a time of day, where the sun and sky give most of the light. */
+  private val daylightIndirectLight: IndirectLight
   val adaptiveExposureController: com.google.threelive.AdaptiveExposureController =
     com.google.threelive.AdaptiveExposureController()
   val daylightController: com.google.threelive.DaylightController =
@@ -335,36 +338,40 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     filamentView.colorGrading = colorGrading
     setClearColor(null)
 
-    // Key directional light matching Web's default key light from (+0.5, +1.0, +0.8).
+    // Web's default key light. [applyDaylight] sets how bright it is.
     sunEntity = EntityManager.get().create()
     LightManager.Builder(LightManager.Type.DIRECTIONAL)
-      .color(1f, 0.99f, 0.97f)
-      .intensity(SUN_LUX)
+      .color(1f, 1f, 1f)
+      .intensity(0f)
       .direction(-0.5f, -1.0f, -0.8f)
       .castShadows(true)
       .build(engine, sunEntity)
     scene.addEntity(sunEntity)
 
-    // Cool studio fill light matching Web's studio fill lobe from (-0.85, +0.45, -0.35).
+    // Light from the sky, which only scenes with a time of day have.
     fillLightEntity = EntityManager.get().create()
     LightManager.Builder(LightManager.Type.DIRECTIONAL)
       .color(0.85f, 0.92f, 1.0f)
-      .intensity(FILL_LUX)
+      .intensity(0f)
       .direction(0.85f, -0.45f, 0.35f)
       .castShadows(false)
       .build(engine, fillLightEntity)
     scene.addEntity(fillLightEntity)
 
-    // Procedural studio reflection cubemap + 2-band SH sky/ground hemisphere irradiance matching
-    // three-view.ts's getStudioRadiance(R, roughness) and envDiffuse gradient.
     studioCubemap = createStudioReflectionCubemap(engine)
     indirectLight =
       IndirectLight.Builder()
         .reflections(studioCubemap)
-        .irradiance(2, STUDIO_IRRADIANCE_SH)
+        .irradiance(3, StudioEnvironment.irradiance)
         .intensity(AMBIENT_LUX)
         .build(engine)
     scene.indirectLight = indirectLight
+    daylightIndirectLight =
+      IndirectLight.Builder()
+        .reflections(studioCubemap)
+        .irradiance(3, FloatArray(27) { StudioEnvironment.irradiance[it] * DAYLIGHT_AMBIENT_SCALE })
+        .intensity(AMBIENT_LUX)
+        .build(engine)
 
     materialProvider = UbershaderProvider(engine)
     assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
@@ -451,7 +458,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   private fun applyActiveIndirectLight() {
     if (disposed) return
-    val active = activeReflectionProbeId?.let { probeIndirectLights[it] } ?: indirectLight
+    val active =
+      activeReflectionProbeId?.let { probeIndirectLights[it] }
+        ?: if (daylightController.isActive) daylightIndirectLight else indirectLight
     if (active !== indirectLight) active.intensity = indirectLight.intensity
     scene.indirectLight = active
   }
@@ -467,7 +476,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     probeIndirectLights.clear()
     activeReflectionProbeIndex = -1
     activeReflectionProbeId = null
-    if (!disposed) scene.indirectLight = indirectLight
+    applyActiveIndirectLight()
   }
 
   /** Evaluates the active probe for [cameraPosition] and swaps [scene.indirectLight] when supplied. */
@@ -494,6 +503,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     cachedSkyVisibility = 1.0
     clearReflectionProbeIndirectLights()
     envBalancedMaterials.clear()
+    materialEnvScales.clear()
+    materialColors.clear()
     lightBaselines.clear()
     baselineBloom = null
     if (adaptiveQualityState != com.google.threelive.AdaptiveQualityState.FULL) {
@@ -1148,22 +1159,19 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     roughnessFactor: Float,
   ) {
     // glTF color factors are linear, which is what Filament takes.
-    val r = baseColorFactor.getOrElse(0) { 1f }
-    val g = baseColorFactor.getOrElse(1) { 1f }
-    val b = baseColorFactor.getOrElse(2) { 1f }
-    val a = baseColorFactor.getOrElse(3) { 1f }.coerceIn(0f, 1f)
+    if (baseColorFactor.size >= 4) {
+      materialColors[materialIndex] = baseColorFactor.copyOf(4)
+      applyMaterialColor(materialIndex)
+    }
     val er = emissiveFactor.getOrElse(0) { 0f }.coerceAtLeast(0f)
     val eg = emissiveFactor.getOrElse(1) { 0f }.coerceAtLeast(0f)
     val eb = emissiveFactor.getOrElse(2) { 0f }.coerceAtLeast(0f)
     // [emissiveFactor] is the effective (KHR_materials_emissive_strength-premultiplied) emission,
     // so neutralize gltfio's separate `emissiveStrength` parameter to avoid applying it twice.
-    val calMetallic = effectiveMetallic(metallicFactor)
+    val calMetallic = if (metallicFactor.isFinite()) metallicFactor.coerceIn(0f, 1f) else 0f
     val calRoughness = roughnessFactor.coerceIn(0.04f, 1f)
     for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
       val m = mi.material
-      if (m.hasParameter("baseColorFactor") && baseColorFactor.size >= 4) {
-        mi.setParameter("baseColorFactor", r, g, b, a)
-      }
       if (m.hasParameter("emissiveFactor") && emissiveFactor.size >= 3) {
         mi.setParameter("emissiveFactor", er, eg, eb)
         if (m.hasParameter("emissiveStrength")) mi.setParameter("emissiveStrength", 1f)
@@ -1735,6 +1743,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     daylightSkyTexture?.let { engine.destroyTexture(it) }
     daylightSkyTexture = null
     engine.destroyIndirectLight(indirectLight)
+    engine.destroyIndirectLight(daylightIndirectLight)
     engine.destroyTexture(studioCubemap)
     swapChain?.let { engine.destroySwapChain(it) }
     swapChain = null
@@ -2674,6 +2683,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     @Suppress("UNCHECKED_CAST")
     materialInstances = lists as Array<MutableList<MaterialInstance>>
+    materialEnvScales.clear()
+    materialColors.clear()
     for (m in 0 until minOf(materialInstances.size, index.materialBaseColors.size)) {
       val buf = tslBuffersByIndex.getOrNull(m)
       if (buf != null) {
@@ -2863,11 +2874,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val fillInstance = lm.getInstance(fillLightEntity)
     if (!timeOfDayActive) {
       if (sunInstance != 0) {
-        lm.setIntensity(sunInstance, if (useStudioLights) SUN_LUX else 0f)
+        lm.setIntensity(sunInstance, if (useStudioLights) studioKeyLux() else 0f)
       }
-      if (fillInstance != 0) {
-        lm.setIntensity(fillInstance, if (useStudioLights) FILL_LUX else 0f)
-      }
+      if (fillInstance != 0) lm.setIntensity(fillInstance, 0f)
     }
     val daylightSunActive =
       if (timeOfDayActive) {
@@ -3624,8 +3633,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val sunInstance = engine.lightManager.getInstance(sunEntity)
     if (sunInstance != 0) {
       if (!timeOfDayActive) {
-        engine.lightManager.setColor(sunInstance, 1f, 0.99f, 0.97f)
-        engine.lightManager.setIntensity(sunInstance, SUN_LUX)
+        engine.lightManager.setColor(sunInstance, 1f, 1f, 1f)
+        engine.lightManager.setIntensity(sunInstance, studioKeyLux())
         engine.lightManager.setDirection(sunInstance, -0.5f, -1.0f, -0.8f)
       }
       engine.lightManager.setShadowCaster(
@@ -3641,7 +3650,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     }
     val fillInstance = engine.lightManager.getInstance(fillLightEntity)
     if (fillInstance != 0 && !timeOfDayActive) {
-      engine.lightManager.setIntensity(fillInstance, FILL_LUX)
+      engine.lightManager.setIntensity(fillInstance, 0f)
     }
     asset = null
     sceneIndex = null
@@ -4014,6 +4023,29 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     return slot.effectiveElectricLightMap(daylight = state, lampsMode = mode)
   }
 
+  /** How much scenes without a time of day take from the studio, unless they say, as on web. */
+  private fun defaultStudioAmbient(): Float? {
+    val index = sceneIndex ?: return null
+    return when {
+      index.punctualLights.any { it.intensity > 0f } -> 0.32f
+      index.isAuthoredAsset -> 0.56f
+      else -> null
+    }
+  }
+
+  private fun studioAmbient(): Float =
+    sceneIndex?.sceneEnvironmentIntensity ?: defaultStudioAmbient() ?: 1f
+
+  /** Web gives its own scenes a faint key light, and lights other models by the studio alone. */
+  private fun studioKeyLux(): Float =
+    if (
+      sceneIndex?.isAuthoredAsset == true || shadowMapsMode == "pcf" || shadowMapsMode == "pcss"
+    ) {
+      STUDIO_KEY_LUX
+    } else {
+      0f
+    }
+
   /** Applies the current `DaylightController` solar/sky state to Filament lights and IBL. */
   fun applyDaylight() {
     if (disposed) return
@@ -4025,16 +4057,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       val useStudioLights =
         studioLightsEnabled(sceneIndex?.punctualLights?.any { it.intensity > 0f } == true, false)
       if (sunInst != 0) {
-        lm.setColor(sunInst, 1f, 0.99f, 0.97f)
-        lm.setIntensity(sunInst, if (useStudioLights) SUN_LUX else 0f)
+        lm.setColor(sunInst, 1f, 1f, 1f)
+        lm.setIntensity(sunInst, if (useStudioLights) studioKeyLux() else 0f)
         lm.setDirection(sunInst, -0.5f, -1.0f, -0.8f)
       }
-      if (fillInst != 0) {
-        lm.setColor(fillInst, 0.85f, 0.92f, 1.0f)
-        lm.setIntensity(fillInst, if (useStudioLights) FILL_LUX else 0f)
-      }
-      val sceneEnv = sceneIndex?.sceneEnvironmentIntensity ?: 1f
-      indirectLight.intensity = AMBIENT_LUX * sceneEnv
+      if (fillInst != 0) lm.setIntensity(fillInst, 0f)
+      indirectLight.intensity = AMBIENT_LUX * studioAmbient()
       applyActiveIndirectLight()
       scene.skybox = null
       daylightSkybox?.let { engine.destroySkybox(it) }
@@ -4162,6 +4190,34 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private val envBalancedMaterials = HashSet<Int>()
 
   /**
+   * How much more of the studio each material takes than the scene does. Filament only has one
+   * brightness for the whole scene. A metal's color is what it reflects, so that carries it instead.
+   */
+  private val materialEnvScales = HashMap<Int, Float>()
+  private val materialColors = HashMap<Int, FloatArray>()
+
+  private fun setMaterialEnvScale(materialIndex: Int, scale: Float) {
+    if ((materialEnvScales[materialIndex] ?: 1f) == scale) return
+    materialEnvScales[materialIndex] = scale
+    applyMaterialColor(materialIndex)
+  }
+
+  private fun applyMaterialColor(materialIndex: Int) {
+    val color = materialColors[materialIndex] ?: return
+    val scale = materialEnvScales[materialIndex] ?: 1f
+    for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
+      if (!mi.material.hasParameter("baseColorFactor")) continue
+      mi.setParameter(
+        "baseColorFactor",
+        color[0] * scale,
+        color[1] * scale,
+        color[2] * scale,
+        color[3].coerceIn(0f, 1f),
+      )
+    }
+  }
+
+  /**
    * Balances per-material clearcoat and specular reflection parameters on Filament
    * `MaterialInstance`s for glossy clearcoat glass and explicit `extras.envMapIntensity`
    * overrides, dimming reflections smoothly at dusk/night in daylight mode.
@@ -4171,25 +4227,22 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     glassEnvAttenuation: Float = 1.0f,
   ) {
     val index = sceneIndex ?: return
-    val hasSceneLights = index.punctualLights.any { it.intensity > 0f }
-    val defaultDielec: Float? =
-      if (hasSceneLights) 0.32f else if (index.isAuthoredAsset) 0.56f else null
     val dielecEnv: Float? =
       if (daylightAmbientIntensity == null && index.sceneEnvironmentIntensity == null) {
-        defaultDielec
+        defaultStudioAmbient()
       } else {
         null
       }
-    val sceneEnv = daylightAmbientIntensity ?: index.sceneEnvironmentIntensity ?: 1f
+    val sceneEnv = daylightAmbientIntensity ?: studioAmbient()
     for (m in materialInstances.indices) {
       val explicitEnv = index.materialEnvMapIntensity.getOrNull(m)
       val clearcoat = index.materialClearcoat.getOrElse(m) { 0f }
       val alphaBlend = index.materialAlphaBlend.getOrElse(m) { false }
-      if (explicitEnv == null && clearcoat <= 0f && !alphaBlend) continue
+      val metallic = index.materialMetallic.getOrElse(m) { 0f }
       val targetEnv =
         com.google.threelive.DaylightController.evaluateMaterialEnvIntensity(
           transparent = alphaBlend,
-          metallic = index.materialMetallic.getOrElse(m) { 0f },
+          metallic = metallic,
           roughness = index.materialRoughness.getOrElse(m) { 1f },
           clearcoat = clearcoat,
           explicitEnvMapIntensity = explicitEnv,
@@ -4197,6 +4250,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
           daylightAmbientIntensity = daylightAmbientIntensity,
           glassEnvAttenuation = glassEnvAttenuation,
         )
+      setMaterialEnvScale(
+        m,
+        if (targetEnv != null && !alphaBlend && metallic > 0.1f && sceneEnv > 0f) {
+          targetEnv / sceneEnv
+        } else {
+          1f
+        },
+      )
+      if (explicitEnv == null && clearcoat <= 0f && !alphaBlend) continue
       if (targetEnv != null) {
         envBalancedMaterials.add(m)
       } else if (!envBalancedMaterials.remove(m)) {
@@ -4242,11 +4304,15 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private const val FILL_LUX = 28_000f
     private const val AMBIENT_LUX = 38_400f
 
+    /** Web's key light has an intensity of 0.25, and 38,400 lux is 1. */
+    private const val STUDIO_KEY_LUX = 0.25f * 38_400f
+
+    /** Scenes with a time of day were set up with a studio that gave this much of today's light. */
+    private const val DAYLIGHT_AMBIENT_SCALE = 0.225f
+
     /** Share of each new room light estimate that is blended in. */
     private const val AR_LIGHT_BLEND = 0.25f
-    private const val STUDIO_METALLIC_SCALE = 0.38f
-    private const val STUDIO_CUBEMAP_SIZE = 32
-    private const val STUDIO_CUBEMAP_LEVELS = 6
+    private const val SKY_CUBEMAP_SIZE = 32
     private const val VISIBLE_LAYER = 0x01
     private const val MAX_DEPTH = 256
     private const val MAX_SUBTREE = 4096
@@ -4258,11 +4324,6 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     private const val MAX_DYNAMIC_VERTICES = 1_000_000
     private const val MAX_SPLAT_VERTICES = SplatParser.MAX_SPLATS * 4
     internal const val SPLAT_FILAMAT_ASSET = "materials/splat.filamat"
-
-    // 2-band Spherical Harmonics matching three-view.ts's uAmbientColor + envDiffuse * 0.5
-    // sky-to-ground hemisphere gradient in linear space (band 0 L00, band 1 L1-1/Y, L10/Z, L11/X).
-    private val STUDIO_IRRADIANCE_SH =
-      floatArrayOf(0.20f, 0.21f, 0.23f, 0.08f, 0.085f, 0.095f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f)
 
     private const val JPEG_QUALITY = 60
 
@@ -4678,16 +4739,6 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       return out
     }
 
-    /**
-     * Calibrates glTF `metallicFactor` so high-metalness materials retain diffuse body color
-     * matching Web's shader (`directLight += (base.rgb * NdotL * 0.75 + spec)`), while still
-     * exhibiting crisp specular reflections from the procedural studio cubemap.
-     */
-    internal fun effectiveMetallic(metallic: Float): Float {
-      if (!metallic.isFinite()) return 0f
-      return (metallic.coerceIn(0f, 1f) * STUDIO_METALLIC_SCALE).coerceIn(0f, 1f)
-    }
-
     /** Converts a non-negative finite float to IEEE 754 binary16 (half-precision float) bits. */
     internal fun floatToHalf(f: Float): Short {
       if (!f.isFinite() || f <= 0f) return 0
@@ -4699,112 +4750,6 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         exp >= 31 -> ((30 shl 10) or 0x3FF).toShort()
         else -> ((exp shl 10) or (mant ushr 13)).toShort()
       }
-    }
-
-    /**
-     * Evaluates the procedural 3-light studio environment radiance from `three-view.ts`
-     * (`getStudioRadiance(R, roughness)`) in linear RGB for reflection direction `(rx, ry, rz)`.
-     */
-    internal fun studioRadianceLinear(
-      rx: Float,
-      ry: Float,
-      rz: Float,
-      roughness: Float,
-      out: FloatArray,
-    ): FloatArray {
-      val len = Math.sqrt((rx * rx + ry * ry + rz * rz).toDouble()).toFloat().coerceAtLeast(1e-6f)
-      val dx = rx / len
-      val dy = ry / len
-      val dz = rz / len
-      val r = roughness.coerceIn(0f, 1f)
-
-      // Key lobe: normalize(0.0, 1.0, 0.35)
-      val kLen = Math.sqrt(1.0 + 0.35 * 0.35).toFloat()
-      val kDot = maxOf(0f, dy * (1f / kLen) + dz * (0.35f / kLen))
-      val kExp = 96f + (1.5f - 96f) * r
-      val kAmp = 2.4f + (0.5f - 2.4f) * r
-      val ki = Math.pow(kDot.toDouble(), kExp.toDouble()).toFloat() * kAmp
-
-      // Fill lobe: normalize(-0.85, 0.45, -0.35)
-      val fLen = Math.sqrt(0.85 * 0.85 + 0.45 * 0.45 + 0.35 * 0.35).toFloat()
-      val fDot = maxOf(0f, dx * (-0.85f / fLen) + dy * (0.45f / fLen) + dz * (-0.35f / fLen))
-      val fExp = 36f + (1.2f - 36f) * r
-      val fAmp = 1.3f + (0.35f - 1.3f) * r
-      val fi = Math.pow(fDot.toDouble(), fExp.toDouble()).toFloat() * fAmp
-
-      // Horizon rim
-      val rimBase = (1f - Math.abs(dy)).coerceIn(0f, 1f)
-      val ri = Math.pow(rimBase.toDouble(), 3.5).toFloat() * (0.55f + (0.22f - 0.55f) * r)
-
-      // Sky-ground gradient in linear RGB
-      val t = (dy * 0.5f + 0.5f).coerceIn(0f, 1f)
-      val agR = 0.005f + (0.20f - 0.005f) * t
-      val agG = 0.005f + (0.215f - 0.005f) * t
-      val agB = 0.007f + (0.26f - 0.007f) * t
-
-      out[0] = agR + 1.0f * ki + 0.70f * fi + 0.40f * ri
-      out[1] = agG + 0.96f * ki + 0.83f * fi + 0.48f * ri
-      out[2] = agB + 0.88f * ki + 1.0f * fi + 0.68f * ri
-      return out
-    }
-
-    /** Builds a 6-face RGBA16F (`HALF`) cubemap buffer for one mip [size] and [roughness]. */
-    internal fun buildStudioCubemapLevelBuffer(size: Int, roughness: Float): ByteBuffer {
-      val s = size.coerceAtLeast(1)
-      val buf = ByteBuffer.allocateDirect(6 * s * s * 8).order(ByteOrder.nativeOrder())
-      val shorts = buf.asShortBuffer()
-      val rad = FloatArray(3)
-      val oneHalf = floatToHalf(1f)
-      for (face in 0 until 6) {
-        for (y in 0 until s) {
-          val v = 2f * ((y + 0.5f) / s) - 1f
-          for (x in 0 until s) {
-            val u = 2f * ((x + 0.5f) / s) - 1f
-            val rx: Float
-            val ry: Float
-            val rz: Float
-            when (face) {
-              0 -> {
-                rx = 1f
-                ry = -v
-                rz = -u
-              } // +X
-              1 -> {
-                rx = -1f
-                ry = -v
-                rz = u
-              } // -X
-              2 -> {
-                rx = u
-                ry = 1f
-                rz = v
-              } // +Y
-              3 -> {
-                rx = u
-                ry = -1f
-                rz = -v
-              } // -Y
-              4 -> {
-                rx = u
-                ry = -v
-                rz = 1f
-              } // +Z
-              else -> {
-                rx = -u
-                ry = -v
-                rz = -1f
-              } // -Z
-            }
-            studioRadianceLinear(rx, ry, rz, roughness, rad)
-            shorts.put(floatToHalf(rad[0]))
-            shorts.put(floatToHalf(rad[1]))
-            shorts.put(floatToHalf(rad[2]))
-            shorts.put(oneHalf)
-          }
-        }
-      }
-      buf.rewind()
-      return buf
     }
 
     /**
@@ -4878,21 +4823,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
     @Suppress("DEPRECATION")
     internal fun createStudioReflectionCubemap(engine: Engine): Texture {
-      val baseSize = STUDIO_CUBEMAP_SIZE
-      val levels = STUDIO_CUBEMAP_LEVELS
       val texture =
         Texture.Builder()
-          .width(baseSize)
-          .height(baseSize)
-          .levels(levels)
+          .width(StudioEnvironment.SIZE)
+          .height(StudioEnvironment.SIZE)
+          .levels(StudioEnvironment.LEVELS)
           .sampler(Texture.Sampler.SAMPLER_CUBEMAP)
           .format(Texture.InternalFormat.RGBA16F)
           .build(engine)
-      for (level in 0 until levels) {
-        val size = (baseSize shr level).coerceAtLeast(1)
-        val roughness = if (levels > 1) level.toFloat() / (levels - 1).toFloat() else 0f
-        val buf = buildStudioCubemapLevelBuffer(size, roughness)
-        uploadCubemapLevel(engine, texture, level, buf, size)
+      for (level in 0 until StudioEnvironment.LEVELS) {
+        val buf = StudioEnvironment.level(level)
+        uploadCubemapLevel(engine, texture, level, buf, StudioEnvironment.SIZE shr level)
       }
       return texture
     }
@@ -4983,7 +4924,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       state: com.google.threelive.DaylightState,
       sky: com.google.threelive.SkyOptions? = null,
     ) {
-      val size = STUDIO_CUBEMAP_SIZE
+      val size = SKY_CUBEMAP_SIZE
       val buf = buildDaylightSkyCubemapBuffer(size, state, sky)
       uploadCubemapLevel(engine, texture, 0, buf, size)
     }
@@ -4994,7 +4935,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       state: com.google.threelive.DaylightState,
       sky: com.google.threelive.SkyOptions? = null,
     ): Texture {
-      val size = STUDIO_CUBEMAP_SIZE
+      val size = SKY_CUBEMAP_SIZE
       val texture =
         Texture.Builder()
           .width(size)
