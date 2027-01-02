@@ -17,7 +17,7 @@
  * and URL / hash / `#s=` scene-opening orchestration across Web, Android, iOS.
  */
 
-import {DEMO_VIEWER_CONFIG} from './bridge_setup.mjs';
+import {DEMO_VIEWER_CONFIG, ROBOTICS_DEFAULT_VIEWER_CONFIG} from './bridge_setup.mjs';
 import {
   currentUrlEnv,
   parseStudioUrl,
@@ -34,7 +34,10 @@ import {
   sanitizeSidecarConfig,
 } from './sidecar_config.mjs';
 import {
+  clearPendingRoboticsRecording,
+  loadRobotRecordingBlob,
   loadRobotRecordingUrl,
+  resetRobotPose,
   resetRoboticsState,
   unloadRobotRecording,
 } from './robotics_controller.mjs';
@@ -48,6 +51,7 @@ import {
   readArray,
   readBool,
   readStr,
+  releaseBlobSafe,
   sctx,
   showToast,
   sreg,
@@ -100,9 +104,17 @@ export function normalizeDemoCatalogEntries(list) {
       const a = asStr(rawAliases[j], '').trim();
       if (a) aliases.push(a);
     }
+    const camRaw = p.camera && typeof p.camera === 'object' && !Array.isArray(p.camera) ? p.camera : null;
+    const camOrbit = camRaw ? asStr(camRaw.orbit, '').trim() : '';
+    const camTarget = camRaw ? asStr(camRaw.target, '').trim() : '';
+    const camera = camOrbit || camTarget
+      ? {...(camOrbit ? {orbit: camOrbit} : {}), ...(camTarget ? {target: camTarget} : {})}
+      : null;
     out.push({
       id,
       file,
+      recording: asStr(p.recording, '').trim(),
+      ...(camera ? {camera} : {}),
       thumb: asStr(p.thumb, ''),
       thumbUrl: asStr(p.thumbUrl, ''),
       tag: asStr(p.tag, ''),
@@ -137,36 +149,22 @@ export function hydrateDemoCatalogFromState() {
 }
 
 export async function fetchModelSidecarConfig(sidecarUrl) {
-  if (!sidecarUrl) return {ok: false, config: null};
-  const fetchFn = getFetch();
+  const fetchFn = sidecarUrl ? getFetch() : null;
   if (!fetchFn) return {ok: false, config: null};
   let timer = null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   try {
-    if (controller) {
-      timer = setTimeout(() => {
-        try {
-          controller.abort();
-        } catch {
-          // Ignore.
-        }
-      }, SIDECAR_TIMEOUT_MS);
-    }
-    const fetchOpts = {
+    if (controller) timer = setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, SIDECAR_TIMEOUT_MS);
+    const res = await fetchFn(sidecarUrl, {
       cache: isLoopbackUrl(sidecarUrl) ? 'no-store' : 'no-cache',
       credentials: 'same-origin',
       timeoutMs: SIDECAR_TIMEOUT_MS,
       maxBytes: SIDECAR_MAX_BYTES,
-    };
-    if (controller) fetchOpts.signal = controller.signal;
-    const res = await fetchFn(sidecarUrl, fetchOpts);
+      ...(controller ? {signal: controller.signal} : {}),
+    });
     if (!res || !res.ok) return {ok: false, config: null};
-    const clRaw =
-      res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : null;
-    if (clRaw !== null && clRaw !== '') {
-      const cl = Number(clRaw);
-      if (Number.isFinite(cl) && cl > SIDECAR_MAX_BYTES) return {ok: false, config: null};
-    }
+    const clRaw = res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-length') : null;
+    if (clRaw !== null && clRaw !== '' && Number(clRaw) > SIDECAR_MAX_BYTES) return {ok: false, config: null};
     let text = '';
     if (res.body && typeof res.body.getReader === 'function' && typeof TextDecoder === 'function') {
       const reader = res.body.getReader();
@@ -180,9 +178,7 @@ export async function fetchModelSidecarConfig(sidecarUrl) {
           total += chunk.byteLength;
           if (total > SIDECAR_MAX_BYTES) {
             try { await reader.cancel(); } catch { /* ignore */ }
-            if (controller) {
-              try { controller.abort(); } catch { /* ignore */ }
-            }
+            if (controller) { try { controller.abort(); } catch { /* ignore */ } }
             return {ok: false, config: null};
           }
           chunks.push(chunk);
@@ -192,20 +188,14 @@ export async function fetchModelSidecarConfig(sidecarUrl) {
       }
       const merged = new Uint8Array(total);
       let off = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        merged.set(chunks[i], off);
-        off += chunks[i].byteLength;
-      }
+      for (const c of chunks) { merged.set(c, off); off += c.byteLength; }
       text = new TextDecoder('utf-8').decode(merged);
     } else {
       text = await res.text();
-      if (utf8ByteLength(text) > SIDECAR_MAX_BYTES) {
-        return {ok: false, config: null};
-      }
+      if (utf8ByteLength(text) > SIDECAR_MAX_BYTES) return {ok: false, config: null};
     }
     const parsed = JSON.parse(text);
-    if (!isPlainObject(parsed)) return {ok: false, config: null};
-    return {ok: true, config: sanitizeSidecarConfig(parsed)};
+    return isPlainObject(parsed) ? {ok: true, config: sanitizeSidecarConfig(parsed)} : {ok: false, config: null};
   } catch {
     return {ok: false, config: null};
   } finally {
@@ -213,46 +203,39 @@ export async function fetchModelSidecarConfig(sidecarUrl) {
   }
 }
 
+function resetSceneOpenContext(opts) {
+  const o = opts || {};
+  sctx.lastViewerConfig = o.viewerConfig !== undefined ? o.viewerConfig : null;
+  sctx.activeExplicitConfig = o.explicitConfig !== undefined ? o.explicitConfig : null;
+  sctx.activeExplicitTitle = Boolean(o.explicitTitle);
+  sctx.activeExplicitSubtitle = Boolean(o.explicitSubtitle);
+  sctx.activeSceneThreeLiveApplied = false;
+  sctx.userTouchedMood = false;
+  sctx.userTouchedView = false;
+  if (o.localOverrideSession !== undefined) sctx.localOverrideSession = Boolean(o.localOverrideSession);
+  sctx.explicitLayersFromBridge = false;
+  sctx.loadedDemoId = o.demoId || '';
+  if (o.configUrl !== undefined) sctx.activeModelConfigUrl = o.configUrl;
+  resetRoboticsState();
+}
+
 export async function loadDemoManifest() {
-  if (resolveStudioPlatform() !== 'web') {
-    if (sctx.demoCatalog.length === 0) {
-      hydrateDemoCatalogFromState();
-    }
-    return;
-  }
+  const fallback = () => { if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState(); };
+  if (resolveStudioPlatform() !== 'web') return fallback();
   const fetchFn = getFetch();
-  if (!fetchFn) {
-    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-    return;
-  }
+  if (!fetchFn) return fallback();
   try {
     const res = await fetchFn(sceneAssetUrl('manifest.json'), {cache: 'no-store'});
-    if (!res || !res.ok) {
-      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-      return;
-    }
+    if (!res || !res.ok) return fallback();
     const list = await res.json();
-    if (!Array.isArray(list)) {
-      if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-      return;
-    }
-    sctx.demoCatalog = list
-      .filter((p) => p && typeof p.id === 'string' && typeof p.file === 'string')
-      .map((p) => ({
-        id: String(p.id),
-        file: String(p.file),
-        thumb: typeof p.thumb === 'string' ? p.thumb : '',
-        thumbUrl: typeof p.thumb === 'string' && p.thumb ? sceneAssetUrl(p.thumb) : '',
-        tag: typeof p.tag === 'string' ? p.tag : '',
-        name: String(p.name || p.id),
-        description: String(p.description || ''),
-        aliases: Array.isArray(p.aliases) ? p.aliases.map(String) : [],
-        featured: p.featured !== false,
-      }));
+    if (!Array.isArray(list)) return fallback();
+    sctx.demoCatalog = normalizeDemoCatalogEntries(list).map((p) => ({
+      ...p,
+      thumbUrl: p.thumb ? sceneAssetUrl(p.thumb) : '',
+    }));
     write('demoScenes', sctx.demoCatalog.filter((p) => p.featured));
   } catch {
-    if (sctx.demoCatalog.length === 0) hydrateDemoCatalogFromState();
-    // Demos are optional when served without a scenes/ directory.
+    fallback();
   }
 }
 
@@ -318,7 +301,7 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
 
   if (resolved.kind === 'glb') {
     const prevUrl = readStr('modelUrl', '');
-    if (prevUrl && resolved.url === prevUrl) {
+    if (prevUrl && resolved.url === prevUrl && !readStr('activeDemoId', '').trim()) {
       if (urlUpdatePayload && !urlUpdatePayload.recordLocalNav) {
         updateStudioUrl({...urlUpdatePayload, push: Boolean(o.trackPending)});
       }
@@ -369,18 +352,14 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
       });
     }
     const scViewer = effectiveSidecar && effectiveSidecar.viewer ? effectiveSidecar.viewer : null;
-    sctx.lastViewerConfig = scViewer;
-    sctx.activeExplicitConfig = sidecar || null;
-    sctx.activeExplicitTitle = Boolean(sidecar && sidecar.title);
-    sctx.activeExplicitSubtitle = Boolean(sidecar && sidecar.subtitle);
-    sctx.activeSceneThreeLiveApplied = false;
-    sctx.userTouchedMood = false;
-    sctx.userTouchedView = false;
-    sctx.localOverrideSession = true;
-    sctx.explicitLayersFromBridge = false;
-    sctx.loadedDemoId = '';
-    sctx.activeModelConfigUrl = resolvedConfigUrl;
-    resetRoboticsState();
+    resetSceneOpenContext({
+      viewerConfig: scViewer,
+      explicitConfig: sidecar || null,
+      explicitTitle: sidecar && sidecar.title,
+      explicitSubtitle: sidecar && sidecar.subtitle,
+      localOverrideSession: true,
+      configUrl: resolvedConfigUrl,
+    });
     sctx.pendingRoboticsRecordingUrl = rawRecording;
     sctx.scriptCompileStartedAt = 0;
     write('urlBackedScript', false);
@@ -429,18 +408,14 @@ export async function openModelFromUrl(rawUrl, updateUrl, opts) {
       });
     }
     const viewerConfig = (sidecar && sidecar.viewer) || DEMO_VIEWER_CONFIG;
-    sctx.lastViewerConfig = viewerConfig;
-    sctx.activeExplicitConfig = sidecar || null;
-    sctx.activeExplicitTitle = Boolean(sidecar && sidecar.title);
-    sctx.activeExplicitSubtitle = Boolean(sidecar && sidecar.subtitle);
-    sctx.activeSceneThreeLiveApplied = false;
-    sctx.userTouchedMood = false;
-    sctx.userTouchedView = false;
-    sctx.localOverrideSession = true;
-    sctx.explicitLayersFromBridge = false;
-    sctx.loadedDemoId = '';
-    sctx.activeModelConfigUrl = '';
-    resetRoboticsState();
+    resetSceneOpenContext({
+      viewerConfig,
+      explicitConfig: sidecar || null,
+      explicitTitle: sidecar && sidecar.title,
+      explicitSubtitle: sidecar && sidecar.subtitle,
+      localOverrideSession: true,
+      configUrl: '',
+    });
     sctx.scriptCompileStartedAt = nowMs();
     write('urlBackedScript', true);
 
@@ -501,22 +476,111 @@ export async function loadDemoById(id, updateHash) {
     return false;
   }
   const gen = ++sctx.hashLoadGen;
+  let pendingBlobToRelease = '';
   try {
+    if (/\.(glb|gltf)$/i.test(preset.file)) {
+      let modelUri = '';
+      let recUrl = '';
+      let recBlobId = '';
+      if (resolveStudioPlatform() === 'web') {
+        modelUri = sceneAssetUrl(preset.file);
+        recUrl = preset.recording ? sceneAssetUrl(preset.recording) : '';
+      } else {
+        const loaded = await callHost('studio.host.openScene', {
+          op: 'loadDemoSource',
+          id: preset.id,
+          file: preset.file,
+        });
+        modelUri = asStr(loaded && loaded.uri, '').trim();
+        recBlobId = asStr(loaded && loaded.recordingBlobId, '').trim();
+        recUrl = asStr(loaded && loaded.recordingUrl, '').trim();
+        pendingBlobToRelease = recBlobId;
+        if (!modelUri) {
+          throw new Error((loaded && loaded.error) || 'Could not resolve bundled GLB demo');
+        }
+      }
+      if (gen !== sctx.hashLoadGen) {
+        if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
+        return false;
+      }
+      if (
+        readBool('hasModel', false) &&
+        readStr('modelUrl', '') === modelUri &&
+        readStr('activeDemoId', '') === preset.id &&
+        readBool('roboticsReady', false)
+      ) {
+        pendingBlobToRelease = '';
+        await resetRobotPose();
+        if (gen !== sctx.hashLoadGen) {
+          if (recBlobId) void releaseBlobSafe(recBlobId);
+          return false;
+        }
+        if (recBlobId) {
+          await loadRobotRecordingBlob(recBlobId, preset.recording || '', {silentErrorToast: true});
+        } else if (recUrl) {
+          await loadRobotRecordingUrl(recUrl, {silentErrorToast: true});
+        }
+        if (gen !== sctx.hashLoadGen) return false;
+        if (updateHash) updateStudioUrl({demo: preset.id, push: true});
+        return true;
+      }
+      await refreshCurrentLocalNavSnapshot();
+      if (gen !== sctx.hashLoadGen) {
+        if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
+        return false;
+      }
+      const viewerCfg = preset.recording ? ROBOTICS_DEFAULT_VIEWER_CONFIG : null;
+      const sidecar = {
+        title: preset.name,
+        subtitle: preset.description,
+        ...(preset.camera ? {camera: preset.camera} : {}),
+        ...(viewerCfg ? {viewer: viewerCfg} : {}),
+      };
+      resetSceneOpenContext({
+        viewerConfig: viewerCfg,
+        explicitConfig: sidecar,
+        explicitTitle: true,
+        explicitSubtitle: preset.description,
+        localOverrideSession: false,
+        demoId: preset.id,
+        configUrl: '',
+      });
+      sctx.pendingRoboticsRecordingUrl = recBlobId ? '' : recUrl;
+      sctx.pendingRoboticsRecordingBlobId = recBlobId;
+      sctx.pendingRoboticsRecordingName = preset.recording || '';
+      pendingBlobToRelease = '';
+      sctx.scriptCompileStartedAt = 0;
+      write('urlBackedScript', false);
+
+      await callHost('studio.host.openScene', {
+        op: 'openModel',
+        uri: modelUri,
+        name: preset.file,
+        sizeLabel: '',
+        demoId: preset.id,
+        silentLoading: false,
+        keepBlobUrls: false,
+        sidecar,
+        explicitSidecar: sidecar,
+        configUrl: '',
+      });
+      if (gen !== sctx.hashLoadGen) return false;
+      if (updateHash) updateStudioUrl({demo: preset.id, push: true});
+      showToast('Loaded ' + preset.name);
+      return true;
+    }
+
     const code = await loadDemoSource(preset);
     if (gen !== sctx.hashLoadGen) return false;
     await refreshCurrentLocalNavSnapshot();
     if (gen !== sctx.hashLoadGen) return false;
-    sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
-    sctx.activeExplicitConfig = null;
-    sctx.activeExplicitTitle = true;
-    sctx.activeExplicitSubtitle = Boolean(preset.description);
-    sctx.activeSceneThreeLiveApplied = false;
-    sctx.userTouchedMood = false;
-    sctx.userTouchedView = false;
-    sctx.explicitLayersFromBridge = false;
-    sctx.loadedDemoId = preset.id;
-    sctx.activeModelConfigUrl = '';
-    resetRoboticsState();
+    resetSceneOpenContext({
+      viewerConfig: DEMO_VIEWER_CONFIG,
+      explicitTitle: true,
+      explicitSubtitle: preset.description,
+      demoId: preset.id,
+      configUrl: '',
+    });
     sctx.scriptCompileStartedAt = nowMs();
     write('urlBackedScript', false);
 
@@ -533,15 +597,34 @@ export async function loadDemoById(id, updateHash) {
       silentLoading: false,
       keepBlobUrls: false,
     });
+    if (gen !== sctx.hashLoadGen) return false;
     if (updateHash) updateStudioUrl({demo: preset.id, push: true});
     showToast('Loaded ' + preset.name);
     return true;
   } catch (err) {
+    if (pendingBlobToRelease) void releaseBlobSafe(pendingBlobToRelease);
     if (gen === sctx.hashLoadGen) {
+      clearPendingRoboticsRecording();
       showToast('Failed to load ' + preset.name + ': ' + (err && err.message ? err.message : String(err)));
     }
     return false;
   }
+}
+
+async function openDemoFromCreateUrl(demoId, gen) {
+  if (sctx.demoCatalog.length === 0) await loadDemoManifest();
+  if (gen !== sctx.hashLoadGen) return;
+  if (!findDemo(demoId)) {
+    batch(() => {
+      write('createUrlBusy', false);
+      write('createError', 'Unknown demo "' + demoId + '"');
+    });
+    return;
+  }
+  const ok = await loadDemoById(demoId, true);
+  write('createUrlBusy', false);
+  if (ok) write('createModalOpen', false);
+  else write('createError', 'Failed to load demo "' + demoId + '"');
 }
 
 export async function openFromUrl(rawArg) {
@@ -588,16 +671,11 @@ export async function openFromUrl(rawArg) {
           nextCode: '',
           pendingUrlUpdate: {sceneCode: sParam, push: true},
         });
-        sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
-        sctx.activeExplicitConfig = null;
-        sctx.activeExplicitTitle = true;
-        sctx.activeExplicitSubtitle = false;
-        sctx.activeSceneThreeLiveApplied = false;
-        sctx.userTouchedMood = false;
-        sctx.userTouchedView = false;
-        sctx.localOverrideSession = true;
-        sctx.explicitLayersFromBridge = false;
-        sctx.loadedDemoId = '';
+        resetSceneOpenContext({
+          viewerConfig: DEMO_VIEWER_CONFIG,
+          explicitTitle: true,
+          localOverrideSession: true,
+        });
         sctx.scriptCompileStartedAt = nowMs();
         write('urlBackedScript', true);
         await callHost('studio.host.openScene', {
@@ -617,19 +695,7 @@ export async function openFromUrl(rawArg) {
       }
       const pParam = getQueryParam(frag, 'p');
       if (pParam) {
-        if (sctx.demoCatalog.length === 0) await loadDemoManifest();
-        if (gen !== sctx.hashLoadGen) return;
-        if (!findDemo(pParam)) {
-          batch(() => {
-            write('createUrlBusy', false);
-            write('createError', 'Unknown demo "' + pParam + '"');
-          });
-          return;
-        }
-        const ok = await loadDemoById(pParam, true);
-        write('createUrlBusy', false);
-        if (ok) write('createModalOpen', false);
-        else write('createError', 'Failed to load demo "' + pParam + '"');
+        await openDemoFromCreateUrl(pParam, gen);
         return;
       }
     }
@@ -641,19 +707,7 @@ export async function openFromUrl(rawArg) {
       const qRecording = asStr(getQueryParam(qs, 'recording'), '').trim();
       const qDemo = asStr(getQueryParam(qs, 'demo'), '').trim();
       if (!qModel && qDemo) {
-        if (sctx.demoCatalog.length === 0) await loadDemoManifest();
-        if (gen !== sctx.hashLoadGen) return;
-        if (!findDemo(qDemo)) {
-          batch(() => {
-            write('createUrlBusy', false);
-            write('createError', 'Unknown demo "' + qDemo + '"');
-          });
-          return;
-        }
-        const ok = await loadDemoById(qDemo, true);
-        write('createUrlBusy', false);
-        if (ok) write('createModalOpen', false);
-        else write('createError', 'Failed to load demo "' + qDemo + '"');
+        await openDemoFromCreateUrl(qDemo, gen);
         return;
       }
       if (qModel) {
@@ -688,16 +742,10 @@ export async function openFromHash() {
     try {
       const decodedCode = await decodeSceneLinkPayload(parsed.sceneCode);
       if (gen !== sctx.hashLoadGen) return false;
-      sctx.lastViewerConfig = DEMO_VIEWER_CONFIG;
-      sctx.activeExplicitConfig = null;
-      sctx.activeExplicitTitle = true;
-      sctx.activeExplicitSubtitle = false;
-      sctx.activeSceneThreeLiveApplied = false;
-      sctx.userTouchedMood = false;
-      sctx.userTouchedView = false;
-      sctx.explicitLayersFromBridge = false;
-      sctx.loadedDemoId = '';
-      resetRoboticsState();
+      resetSceneOpenContext({
+        viewerConfig: DEMO_VIEWER_CONFIG,
+        explicitTitle: true,
+      });
       sctx.scriptCompileStartedAt = nowMs();
       write('urlBackedScript', true);
       await callHost('studio.host.openScene', {
