@@ -250,7 +250,12 @@ export function inspectGlbMetadata(glbPath) {
     );
     const bookmarkNames = [];
     const seen = new Set();
-    for (const list of [activeScene?.extras?.bookmarks, gltf?.asset?.extras?.bookmarks]) {
+    for (const list of [
+      activeScene?.extras?.threeLive?.bookmarks,
+      gltf?.asset?.extras?.threeLive?.bookmarks,
+      activeScene?.extras?.bookmarks,
+      gltf?.asset?.extras?.bookmarks,
+    ]) {
       if (!Array.isArray(list)) continue;
       for (const bm of list) {
         const name = typeof bm?.name === 'string' ? bm.name.trim() : '';

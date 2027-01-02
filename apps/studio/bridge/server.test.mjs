@@ -114,6 +114,43 @@ test('inspectGlbMetadata extracts meshes, triangles, solar, and bookmarks', () =
   }
 });
 
+test('inspectGlbMetadata extracts threeLive.bookmarks and deduplicates against legacy extras.bookmarks', () => {
+  const dir = makeTempDir();
+  const glbPath = path.join(dir, 'three_live_bm.glb');
+  fs.writeFileSync(
+    glbPath,
+    makeMinimalGlb({
+      asset: {
+        version: '2.0',
+        extras: {threeLive: {bookmarks: [{name: 'Overview', mode: 'orbit', eye: [0, 8, 8]}]}},
+      },
+      scene: 0,
+      scenes: [
+        {
+          extras: {
+            threeLive: {
+              bookmarks: [
+                {name: 'Exterior', mode: 'orbit', eye: [8, 4, 12]},
+                {name: 'Entry Deck', mode: 'walk', eye: [-4, 1.55, 6.8]},
+              ],
+            },
+            bookmarks: [{name: 'Exterior'}, {name: 'Legacy Only'}],
+          },
+        },
+      ],
+      accessors: [{count: 3}],
+      meshes: [{primitives: [{attributes: {POSITION: 0}}]}],
+    }),
+  );
+  try {
+    const meta = inspectGlbMetadata(glbPath);
+    assert.equal(meta.hasBookmarks, true);
+    assert.deepEqual(meta.bookmarkNames, ['Exterior', 'Entry Deck', 'Overview', 'Legacy Only']);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('health, project, file upload, edit POST+GET SSE split, checks, exports, and restore', async () => {
   const projectDir = makeTempDir();
   const staticDir = makeTempDir();
