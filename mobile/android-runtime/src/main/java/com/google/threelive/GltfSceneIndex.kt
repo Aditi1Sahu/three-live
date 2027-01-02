@@ -203,6 +203,7 @@ constructor(
   private val nodeHasGpuInstancing: BooleanArray
   private val nodeGpuInstanceCounts: IntArray
   private val nodeInstanceMatrices: Array<List<DoubleArray>?>
+  private val nodeInstanceColors: Array<DoubleArray?>
   private val materialAlphaOpaque: BooleanArray
   private val materialTransmissive: BooleanArray
   private val materialGlass: BooleanArray
@@ -909,6 +910,7 @@ constructor(
       } else {
         List(meshes.size) { null }
       }
+    nodeInstanceColors = arrayOfNulls(n)
     nodeInstanceMatrices =
       if (glbBin != null) {
         extractInstanceMatrices(
@@ -919,6 +921,7 @@ constructor(
           rawBufferViews,
           rawBuffers,
           glbBin,
+          nodeInstanceColors,
         )
       } else {
         arrayOfNulls(n)
@@ -1048,7 +1051,15 @@ constructor(
    * by missing/malformed buffer data.
    */
   fun gpuInstanceMatricesForNode(nodeIndex: Int): List<DoubleArray>? =
-    if (nodeIndex in nodeInstanceMatrices.indices) nodeInstanceMatrices[nodeIndex] else null
+    gpuInstancesOfNode(nodeIndex)?.takeIf { it.size <= 64 }
+
+  /** Like [gpuInstanceMatricesForNode], for up to 10,000 instances. */
+  fun gpuInstancesOfNode(nodeIndex: Int): List<DoubleArray>? =
+    nodeInstanceMatrices.getOrNull(nodeIndex)
+
+  /** Linear RGB that each of a node's instances multiplies its material's color by, if any. */
+  fun gpuInstanceColorsOfNode(nodeIndex: Int): DoubleArray? =
+    nodeInstanceColors.getOrNull(nodeIndex)
 
   /**
    * Returns `true` when [nodeIndex] uses `EXT_mesh_gpu_instancing` and represents foliage,
@@ -1483,6 +1494,8 @@ constructor(
       return GltfSceneIndex(json, bin)
     }
 
+    private const val MAX_INSTANCES_PER_NODE = 10_000
+    private const val MAX_INSTANCES = 50_000
     private const val MAX_TRIANGLES_PER_MESH = 500_000
     private const val MAX_VERTICES_PER_MESH = MAX_TRIANGLES_PER_MESH * 3
 
@@ -1850,6 +1863,7 @@ constructor(
       bufferViews: List<Any?>,
       buffers: List<Any?>,
       bin: ByteArray,
+      colorsOut: Array<DoubleArray?>,
     ): Array<List<DoubleArray>?> {
       val result = arrayOfNulls<List<DoubleArray>>(nodes.size)
       if (nodes.isEmpty() || accessors.isEmpty() || bufferViews.isEmpty() || bin.isEmpty()) {
@@ -1915,7 +1929,7 @@ constructor(
         if (acc["sparse"] != null || MiniJson.asString(acc["type"]) != expectedType) return null
         val compType = exactNonNegInt(acc["componentType"]) ?: return null
         val count = exactNonNegInt(acc["count"]) ?: return null
-        if (count <= 0 || count > 64) return null
+        if (count <= 0 || count > MAX_INSTANCES_PER_NODE) return null
         val bvIdx = exactNonNegInt(acc["bufferView"]) ?: return null
         val (data, bvStride) = resolveBufferView(bvIdx) ?: return null
         val compSize =
@@ -1954,10 +1968,11 @@ constructor(
         return out
       }
 
+      var total = 0
       for (i in nodes.indices) {
         if (!nodeHasGpuInstancing[i]) continue
         val cntHint = nodeGpuInstanceCounts[i]
-        if (cntHint == 0 || cntHint > 64) continue
+        if (cntHint == 0) continue
         val node = MiniJson.asMap(nodes[i]) ?: continue
         val exts = MiniJson.asMap(node["extensions"]) ?: continue
         val instExt = MiniJson.asMap(exts["EXT_mesh_gpu_instancing"]) ?: continue
@@ -2005,7 +2020,9 @@ constructor(
             instCount = c
           }
         }
-        if (!ok || instCount <= 0 || instCount > 64) continue
+        if (!ok || instCount <= 0) continue
+        total += instCount
+        if (total > MAX_INSTANCES) break
 
         val mats = ArrayList<DoubleArray>(instCount)
         for (k in 0 until instCount) {
@@ -2038,6 +2055,10 @@ constructor(
           )
         }
         result[i] = mats
+        exactNonNegInt(instAttrs["_COLOR_0"])
+          ?.let { readInstVec(it, "VEC3", 3) }
+          ?.takeIf { it.size == instCount * 3 }
+          ?.let { colorsOut[i] = it }
       }
       return result
     }

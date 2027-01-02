@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`InstancedMesh` on Android:** Android drew only one copy of each `InstancedMesh`. It now draws all of them, in their own colors, and taps, shadows, visibility, and camera framing include them.
+- **Colors on the wrong objects on Android:** in scenes with several unnamed top-level objects, or several with the same name, colors and later changes could land on the wrong one.
 - **Metal and reflections on Android:** metal looked like gray plastic, and scenes without lights of their own were lit differently from web. Android now uses the same studio lighting as web, baked from the same source, so scenes look nearly the same on both. Every Android scene looks a little different after this.
 - **Material and light colors on Android and iOS:** colors were converted from sRGB to linear twice, which made them too dark and too strong. Orange looked red, and navy looked black. They now match web.
 - **Bright, colorful backgrounds on Android:** backgrounds such as sky blue (`#9fd3ff`) came out nearly white, because the tone mapper ran on them too. They now have the color you set, also with the `aces` and `agx` tone mappers.

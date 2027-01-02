@@ -200,6 +200,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   private var sceneBoundsMax: FloatArray? = null
   private var nodeEntities = IntArray(0)
   private val entityToNode = HashMap<Int, Int>()
+
+  /** What draws each node that has instances: one entity per instance. */
+  private val copiesOfNode = HashMap<Int, IntArray>()
+
+  /** What each copy of a material that [tintCopies] made multiplies its color by. */
+  private val materialTints = HashMap<MaterialInstance, FloatArray>()
   private var pointerTargets = PointerTargets(emptyList())
   private val hiddenEntities = HashSet<Int>()
   private val cutawayShadowSuppressed = HashSet<Int>()
@@ -327,6 +333,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     Filament.init()
     Gltfio.init()
     engine = Engine.create()
+    // Automatic instancing stays off: with it, scenes that have copies of a mesh and a see-through
+    // object can come out black (Filament 1.75.1, Mali-G715).
     renderer = engine.createRenderer()
     scene = engine.createScene()
     filamentView = engine.createView()
@@ -536,7 +544,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     clearDynamicMeshes()
     orbit.reset()
     val index = GltfSceneIndex.fromGlb(glb) ?: return
-    val src = glb.duplicate()
+    val rewritten = FilamentGlb.rewrite(glb, index)
+    val src = rewritten?.glb ?: glb.duplicate()
     src.rewind()
     // Scenes with `xr-live-sim` spawners load instanced and keep their source data so spawned
     // copies share GPU buffers and textures with the template (gltfio requires both).
@@ -552,11 +561,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     asset = loaded
     sceneIndex = index
     boneMatricesDirty = index.skinCount > 0
-    mapNodes(loaded, index)
+    mapNodes(loaded, index, rewritten)
     if (!instancedAsset) loaded.releaseSourceData()
 
     applySceneLoadCamera(orbit, hostCameraOptions, index.sceneCameraOptions)
-    val customBox = index.computeSceneBoundingBox()
+    val measured = rewritten?.measured ?: index
+    val customBox = measured.computeSceneBoundingBox()
     if (customBox != null) {
       val (bMin, bMax) = customBox
       sceneBoundsMin = floatArrayOf(bMin[0].toFloat(), bMin[1].toFloat(), bMin[2].toFloat())
@@ -568,7 +578,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       sceneBoundsMin = floatArrayOf(c[0] - h[0], c[1] - h[1], c[2] - h[2])
       sceneBoundsMax = floatArrayOf(c[0] + h[0], c[1] + h[1], c[2] + h[2])
     }
-    val customBounds = if (index.nodeBoundsIgnore.any { it }) index.computeSceneBounds() else null
+    val customBounds =
+      if (index.nodeBoundsIgnore.any { it }) measured.computeSceneBounds() else null
     if (customBounds != null) {
       orbit.setBounds(customBounds.first, customBounds.second)
     } else {
@@ -581,7 +592,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     // Re-apply directional shadow sizing & bounded normalBias using the loaded scene bounds.
     applyShadowLightState()
     val idealAspect =
-      index.computeIdealAspect(
+      measured.computeIdealAspect(
         target = if (orbit.hasCustomTarget) orbit.turntablePivot else null,
         radius = orbit.framingRadius,
         framedFovDeg = orbit.framedFieldOfViewDeg,
@@ -1081,13 +1092,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     if ((sceneIndex?.skinCount ?: 0) > 0) boneMatricesDirty = true
   }
 
+  /** The entities that hold the meshes of a node: its copies, or else the node's own. */
+  private fun entitiesDrawing(node: Int): IntArray =
+    copiesOfNode[node]
+      ?: nodeEntities.getOrElse(node) { 0 }.let { if (it == 0) IntArray(0) else intArrayOf(it) }
+
   override fun setNodeVisible(nodeIndex: Int, visible: Boolean) {
     val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
     if (entity == 0) return
     val rm = engine.renderableManager
-    val ri = rm.getInstance(entity)
-    if (visible) hiddenEntities.remove(entity) else hiddenEntities.add(entity)
-    if (ri != 0) rm.setLayerMask(ri, 0xFF, if (visible) VISIBLE_LAYER else 0)
+    for (e in entitiesDrawing(nodeIndex)) {
+      val ri = rm.getInstance(e)
+      if (visible) hiddenEntities.remove(e) else hiddenEntities.add(e)
+      if (ri != 0) rm.setLayerMask(ri, 0xFF, if (visible) VISIBLE_LAYER else 0)
+    }
   }
 
   override fun setNodeBaseCastShadow(nodeIndex: Int, baseCastShadow: Boolean) {
@@ -1097,14 +1115,17 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
       baseCastShadowByNode = index.nodeCastShadow.copyOf()
     }
     baseCastShadowByNode[nodeIndex] = baseCastShadow
-    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
-    if (entity == 0) return
-    val ri = engine.renderableManager.getInstance(entity)
-    if (ri != 0) {
-      engine.renderableManager.setCastShadows(
-        ri,
-        shadowMapsMode != "off" && baseCastShadow && !cutawayShadowSuppressed.contains(nodeIndex),
-      )
+    castShadows(
+      nodeIndex,
+      shadowMapsMode != "off" && baseCastShadow && !cutawayShadowSuppressed.contains(nodeIndex),
+    )
+  }
+
+  private fun castShadows(node: Int, cast: Boolean) {
+    val rm = engine.renderableManager
+    for (e in entitiesDrawing(node)) {
+      val ri = rm.getInstance(e)
+      if (ri != 0) rm.setCastShadows(ri, cast)
     }
   }
 
@@ -1123,31 +1144,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     } else {
       cutawayShadowSuppressed.remove(nodeIndex)
     }
-    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
-    if (entity == 0) return
-    val ri = engine.renderableManager.getInstance(entity)
-    if (ri != 0) engine.renderableManager.setCastShadows(ri, effective)
+    castShadows(nodeIndex, effective)
   }
 
   private fun syncNodeCastShadows() {
     val index = sceneIndex ?: return
-    val rm = engine.renderableManager
     val shadowsOn = shadowMapsMode != "off"
     for (node in 0 until index.nodeCount) {
-      val entity = nodeEntities.getOrElse(node) { 0 }
-      if (entity == 0) continue
-      val ri = rm.getInstance(entity)
-      if (ri == 0) continue
       val baseCast =
         if (node in baseCastShadowByNode.indices) {
           baseCastShadowByNode[node]
         } else {
           index.nodeCastShadow[node]
         }
-      rm.setCastShadows(
-        ri,
-        shadowsOn && baseCast && !cutawayShadowSuppressed.contains(node),
-      )
+      castShadows(node, shadowsOn && baseCast && !cutawayShadowSuppressed.contains(node))
     }
   }
 
@@ -1208,12 +1218,10 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
 
   override fun setMorphWeights(nodeIndex: Int, weights: FloatArray) {
     if (disposed || weights.isEmpty()) return
-    val entity = nodeEntities.getOrElse(nodeIndex) { 0 }
-    if (entity == 0) return
     val rm = engine.renderableManager
-    val ri = rm.getInstance(entity)
-    if (ri != 0) {
-      rm.setMorphWeights(ri, weights, 0)
+    for (e in entitiesDrawing(nodeIndex)) {
+      val ri = rm.getInstance(e)
+      if (ri != 0) rm.setMorphWeights(ri, weights, 0)
     }
   }
 
@@ -2587,7 +2595,43 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
   // ---- Node mapping and picking
   // ------------------------------------------------------------------
 
-  private fun mapNodes(loaded: FilamentAsset, index: GltfSceneIndex) {
+  /** Gives copies with colors of their own (`InstancedMesh.setColorAt`) materials of their own. */
+  private fun tintCopies(
+    node: Int,
+    index: GltfSceneIndex,
+    lists: Array<ArrayList<MaterialInstance>>,
+  ) {
+    val copies = copiesOfNode[node] ?: return
+    val colors = index.gpuInstanceColorsOfNode(node) ?: return
+    val rm = engine.renderableManager
+    val mats = index.materialsOfNode(node)
+    // Copies of about the same color share a material, so that Filament can merge them.
+    val made = HashMap<Pair<MaterialInstance, Int>, MaterialInstance>()
+    for ((k, entity) in copies.withIndex()) {
+      val tint = FloatArray(3) { colors[k * 3 + it].toFloat().coerceAtLeast(0f) }
+      if (tint.all { it == 1f }) continue
+      val ri = rm.getInstance(entity)
+      if (ri == 0) continue
+      val key = tint.fold(0) { acc, c -> acc * 1024 + (kotlin.math.sqrt(c) * 255f).toInt().coerceIn(0, 1023) }
+      for (p in 0 until minOf(rm.getPrimitiveCount(ri), mats.size)) {
+        val m = mats[p]
+        if (m !in lists.indices) continue
+        val plain = rm.getMaterialInstanceAt(ri, p)
+        val tinted =
+          made.getOrPut(plain to key) {
+            MaterialInstance.duplicate(plain, "three-live tint").also {
+              ownedTslInstances.add(it)
+              materialTints[it] = tint
+              lists[m].add(it)
+            }
+          }
+        rm.setMaterialInstanceAt(ri, p, tinted)
+      }
+    }
+  }
+
+  /** Finds the entity of each node, for a scene that Filament loaded as it is. */
+  private fun matchNodes(loaded: FilamentAsset, index: GltfSceneIndex): IntArray {
     val tm = engine.transformManager
     val nameByEntity = HashMap<Int, String>()
     for (name in index.nodeNames) {
@@ -2612,18 +2656,34 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val instanceRoot = loaded.instance?.root ?: 0
     val instanceKids = if (instanceRoot != 0) childrenOf(instanceRoot) else IntArray(0)
     val rootKids = if (instanceKids.isNotEmpty()) instanceKids else childrenOf(loaded.root)
-    nodeEntities =
+    val entities =
       index.matchEntities(rootKids, childrenOf, { nameByEntity[it] ?: loaded.getName(it) })
     for (node in 0 until index.nodeCount) {
-      if (nodeEntities[node] == 0) {
+      if (entities[node] == 0) {
         val name = index.nodeNames[node]
         if (!name.isNullOrEmpty()) {
-          nodeEntities[node] = loaded.getFirstEntityByName(name)
+          entities[node] = loaded.getFirstEntityByName(name)
         }
+      }
+    }
+    return entities
+  }
+
+  private fun mapNodes(loaded: FilamentAsset, index: GltfSceneIndex, rewritten: FilamentGlb?) {
+    copiesOfNode.clear()
+    if (rewritten == null) {
+      nodeEntities = matchNodes(loaded, index)
+    } else {
+      nodeEntities =
+        IntArray(index.nodeCount) { loaded.getFirstEntityByName(FilamentGlb.nodeName(it)) }
+      for ((node, count) in rewritten.copies) {
+        copiesOfNode[node] =
+          IntArray(count) { loaded.getFirstEntityByName(FilamentGlb.copyName(node, it)) }
       }
     }
     entityToNode.clear()
     for ((node, e) in nodeEntities.withIndex()) if (e != 0) entityToNode[e] = node
+    for ((node, copies) in copiesOfNode) for (e in copies) if (e != 0) entityToNode[e] = node
 
     val rm = engine.renderableManager
     val matCount = MAX_MATERIALS.coerceAtMost(materialCountOf(index))
@@ -2662,17 +2722,20 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     baseCastShadowByNode = index.nodeCastShadow.copyOf()
     val shadowsOn = shadowMapsMode != "off"
     for (node in 0 until index.nodeCount) {
-      val ri = rm.getInstance(nodeEntities[node].takeIf { it != 0 } ?: continue)
-      if (ri == 0) continue
-      rm.setCastShadows(ri, shadowsOn && index.nodeCastShadow[node])
-      rm.setReceiveShadows(ri, index.nodeReceiveShadow[node])
+      val drawn = entitiesDrawing(node).map { rm.getInstance(it) }.filter { it != 0 }
+      for (each in drawn) {
+        rm.setCastShadows(each, shadowsOn && index.nodeCastShadow[node])
+        rm.setReceiveShadows(each, index.nodeReceiveShadow[node])
+      }
+      // A node's copies have the same materials until [tintCopies].
+      val ri = drawn.firstOrNull() ?: continue
       val mats = index.materialsOfNode(node)
       for (p in 0 until minOf(rm.getPrimitiveCount(ri), mats.size)) {
         val m = mats[p]
         if (m in lists.indices) {
           val overrideMi = compiledFilamatByMat[m]
           if (overrideMi != null) {
-            rm.setMaterialInstanceAt(ri, p, overrideMi)
+            for (each in drawn) rm.setMaterialInstanceAt(each, p, overrideMi)
             if (lists[m].none { it === overrideMi }) lists[m].add(overrideMi)
           } else {
             val mi = rm.getMaterialInstanceAt(ri, p)
@@ -2681,6 +2744,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
         }
       }
     }
+    for (node in copiesOfNode.keys) tintCopies(node, index, lists)
     @Suppress("UNCHECKED_CAST")
     materialInstances = lists as Array<MutableList<MaterialInstance>>
     materialEnvScales.clear()
@@ -3298,7 +3362,9 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val loaded = asset ?: return null
     val trimmed = nodeName.trim()
     if (trimmed.isEmpty() || viewportWidth <= 0 || viewportHeight <= 0) return null
-    val entity = loaded.getFirstEntityByName(trimmed)
+    val node = sceneIndex?.nodeNames?.indexOf(trimmed) ?: -1
+    val entity = nodeEntities.getOrElse(node) { 0 }.takeIf { it != 0 }
+      ?: loaded.getFirstEntityByName(trimmed)
     if (entity == 0) return null
     val tm = engine.transformManager
     val ti = tm.getInstance(entity)
@@ -3661,6 +3727,8 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     boneMatricesDirty = false
     nodeEntities = IntArray(0)
     entityToNode.clear()
+    copiesOfNode.clear()
+    materialTints.clear()
     hiddenEntities.clear()
     cutawayShadowSuppressed.clear()
     baseCastShadowByNode = BooleanArray(0)
@@ -3901,7 +3969,7 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val box = Box()
     val xf = FloatArray(16)
     val aabbs = ArrayList<FloatArray>()
-    for (entity in nodeEntities) {
+    for (entity in entityToNode.keys) {
       if (hiddenEntities.contains(entity)) continue
       val ri = rm.getInstance(entity)
       if (ri == 0) continue
@@ -4207,11 +4275,12 @@ class ThreeLiveFilamentRenderer(context: Context) : ThreeLiveRenderer {
     val scale = materialEnvScales[materialIndex] ?: 1f
     for (mi in materialInstances.getOrNull(materialIndex) ?: return) {
       if (!mi.material.hasParameter("baseColorFactor")) continue
+      val tint = materialTints[mi]
       mi.setParameter(
         "baseColorFactor",
-        color[0] * scale,
-        color[1] * scale,
-        color[2] * scale,
+        color[0] * scale * (tint?.get(0) ?: 1f),
+        color[1] * scale * (tint?.get(1) ?: 1f),
+        color[2] * scale * (tint?.get(2) ?: 1f),
         color[3].coerceIn(0f, 1f),
       )
     }
