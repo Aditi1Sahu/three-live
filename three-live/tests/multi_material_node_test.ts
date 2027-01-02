@@ -24,6 +24,7 @@ import {ThreePostProcessingControllerCore} from '../src/postprocessing-core';
 import {entryMeshes} from '../src/renderer-adapter';
 import {THREE} from '../src/three-author';
 import {ThreeJsView} from '../src/three-js-view';
+import {applyMeshTransforms} from '../src/view-xr-hosts';
 import {XRHeightfieldPhysics} from '../src/xr/xr-physics';
 import {computeMeshBottomOffset} from '../src/xr/xr-traits';
 
@@ -100,6 +101,13 @@ async function main(): Promise<void> {
   );
   check(entry.userData?.xr?.grab === true, 'the node traits are on the entry');
   check(entryMeshes(entries('lamp')[0])[0] === entries('lamp')[0].object3d, 'a mesh with one material is unchanged');
+
+  // applyMeshTransforms by node name resolves to the owning group.
+  applyMeshTransforms(v, {sofa: {position: [5, 0, -1]}});
+  check(
+    entryMeshes(entry).every((m: any) => near(m.matrixWorld.elements[12], 5)),
+    'applyMeshTransforms by node name moves all parts of a multi-material mesh',
+  );
 
   // Moving the entry moves every part.
   entry.transform[12] = 3;
