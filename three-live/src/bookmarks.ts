@@ -9,7 +9,7 @@
  * popover add-on (`three-live/bookmarks`, `dist/three-live-bookmarks.min.js`).
  */
 
-import {registerPlugin} from './plugin';
+import {loadPlugin, registerPlugin, registerPluginLoader} from './plugin';
 import {
   BookmarksController,
   bookmarksPlugin,
@@ -35,7 +35,9 @@ export {
   bookmarksPlugin,
   bookmarkToOrbitPose,
   extractBookmarks,
+  loadPlugin,
   MAX_BOOKMARK_NAME_LEN,
   MAX_BOOKMARKS,
   normalizeBookmark,
+  registerPluginLoader,
 };

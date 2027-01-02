@@ -251,6 +251,8 @@ export interface SharedThreeLiveRegistry {
   plugins: ThreeLivePlugin[];
   decoders: Map<string, any>;
   rendererFactories?: Map<string, any>;
+  pluginLoaders?: Map<string, () => Promise<unknown>>;
+  pluginLoadPromises?: Map<string, Promise<unknown>>;
   arProvider?: any;
   scriptRunner?: any;
   xrExtrasProvider?: any;
@@ -1544,6 +1546,58 @@ export function registerPlugin(plugin: ThreeLivePlugin): void {
 
 export function getRegisteredPlugins(): readonly ThreeLivePlugin[] {
   return getSharedRegistry().plugins;
+}
+
+/**
+ * Registers a lazy loader callback for an optional plugin ID (e.g.
+ * `'walkthrough'`). Used by plugins such as `three-live/bookmarks` when an
+ * embedder does not intercept `three-live-load-plugin` with `preventDefault()`.
+ * Pass `null` to remove a previously registered loader.
+ */
+export function registerPluginLoader(
+  id: string,
+  loader: (() => Promise<unknown>) | null,
+): void {
+  const key = String(id || '').trim();
+  if (!key) return;
+  const reg = getSharedRegistry();
+  if (!loader) {
+    reg.pluginLoaders?.delete(key);
+    reg.pluginLoadPromises?.delete(key);
+    return;
+  }
+  if (!reg.pluginLoaders) {
+    if (!Object.isExtensible(reg)) return;
+    reg.pluginLoaders = new Map();
+  }
+  reg.pluginLoaders.set(key, loader);
+  reg.pluginLoadPromises?.delete(key);
+}
+
+/**
+ * Invokes a registered lazy loader for `id`, deduplicating in-flight promises.
+ * Returns `true` when a loader ran and resolved, `false` when none is
+ * registered, and rejects (clearing the cached promise for retries) on failure.
+ */
+export function loadPlugin(id: string): Promise<boolean> {
+  const key = String(id || '').trim();
+  const reg = getSharedRegistry();
+  const loader = key ? reg.pluginLoaders?.get(key) : undefined;
+  if (!loader) return Promise.resolve(false);
+  if (!reg.pluginLoadPromises && Object.isExtensible(reg)) {
+    reg.pluginLoadPromises = new Map();
+  }
+  let p = reg.pluginLoadPromises?.get(key);
+  if (!p) {
+    p = Promise.resolve().then(() => loader());
+    reg.pluginLoadPromises?.set(key, p);
+    p.catch(() => {
+      if (reg.pluginLoadPromises?.get(key) === p) {
+        reg.pluginLoadPromises.delete(key);
+      }
+    });
+  }
+  return p.then(() => true);
 }
 
 /**

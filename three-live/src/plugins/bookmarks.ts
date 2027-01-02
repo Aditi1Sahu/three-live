@@ -22,7 +22,87 @@
  * - Optional `bookmarks-ui` attribute: compact `Views ▾` button + popover.
  */
 
-import {type ThreeLivePlugin} from '../plugin';
+import {hasPluginCapability, loadPlugin, type ThreeLivePlugin} from '../plugin';
+
+// Captured at module-evaluation time; `document.currentScript` is only valid then.
+const autoDetectedBookmarksScriptSrc: string | null = (() => {
+  try {
+    if (typeof document === 'undefined') return null;
+    const cur = document.currentScript as HTMLScriptElement | null;
+    return cur?.src || null;
+  } catch {
+    return null;
+  }
+})();
+
+const inFlightPluginScripts = new Map<string, Promise<void>>();
+const SIBLING_BUNDLE_RE =
+  /\/three-live-(?:bookmarks|viewer|full|webgpu|xr)(\.min)?\.js(?:[?#]|$)/i;
+
+function resolveSiblingPluginUrl(baseName: string, host: unknown): string | null {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return null;
+  let baseSrc = autoDetectedBookmarksScriptSrc;
+  if (!baseSrc && document.scripts) {
+    for (let i = document.scripts.length - 1; i >= 0; i--) {
+      const s = document.scripts[i]?.src;
+      if (s && SIBLING_BUNDLE_RE.test(s)) {
+        baseSrc = s;
+        break;
+      }
+    }
+  }
+  if (!baseSrc) return null;
+  const match = SIBLING_BUNDLE_RE.exec(baseSrc);
+  const ext = match && !match[1] ? '.js' : '.min.js';
+  let href: string;
+  try {
+    href = new URL(`${baseName}${ext}`, baseSrc).href;
+  } catch {
+    return null;
+  }
+  if (typeof location !== 'undefined' && location?.origin && location.origin !== 'null') {
+    try {
+      if (
+        new URL(href).origin !== location.origin &&
+        !hasPluginCapability(host, 'remote_content', href)
+      ) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return href;
+}
+
+function loadPluginScript(url: string): Promise<void> {
+  const existing = inFlightPluginScripts.get(url);
+  if (existing) return existing;
+  if (typeof document === 'undefined') return Promise.resolve();
+  if (document.scripts) {
+    for (let i = 0; i < document.scripts.length; i++) {
+      const el = document.scripts[i];
+      if (el && el.src === url) {
+        return Promise.resolve();
+      }
+    }
+  }
+  const parent = document.head ?? document.documentElement;
+  if (!parent) return Promise.resolve();
+  const p = new Promise<void>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error(`Failed to load plugin script ${url}`));
+    script.src = url;
+    parent.appendChild(script);
+  });
+  inFlightPluginScripts.set(url, p);
+  p.catch(() => {
+    if (inFlightPluginScripts.get(url) === p) inFlightPluginScripts.delete(url);
+  });
+  return p;
+}
 
 // tslint:disable:no-any Viewer/DOM interop types.
 
@@ -423,14 +503,35 @@ export class BookmarksController {
     // Walkthrough plugin is not loaded yet: request it lazily and apply once ready.
     const token = this.pendingWalkToken;
     this.pendingWalk = {index: idx, bookmark: cloneBookmark(bm), duration: dur, token};
+    let prevented = false;
     if (typeof CustomEvent !== 'undefined') {
-      this.host.dispatchEvent?.(
-        new CustomEvent('three-live-load-plugin', {
-          bubbles: true,
-          composed: true,
-          detail: {plugin: 'walkthrough'},
-        }),
-      );
+      const ev = new CustomEvent('three-live-load-plugin', {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+        detail: {plugin: 'walkthrough'},
+      });
+      this.host.dispatchEvent?.(ev);
+      prevented = Boolean(ev.defaultPrevented);
+    }
+    if (!prevented && this.pendingWalk?.token === token) {
+      void loadPlugin('walkthrough')
+        .then((handled) => {
+          if (handled) return true;
+          const url = resolveSiblingPluginUrl('three-live-walkthrough', this.host);
+          if (!url) return false;
+          return loadPluginScript(url).then(() => true);
+        })
+        .then((attempted) => {
+          if (attempted && !this.disposed && this.pendingWalk?.token === token) {
+            this.flushPendingWalk();
+          }
+        })
+        .catch(() => {
+          if (!this.disposed && this.pendingWalk?.token === token) {
+            this.pendingWalk = null;
+          }
+        });
     }
     return this.pendingWalk === null && this.activeIndex === idx;
   }

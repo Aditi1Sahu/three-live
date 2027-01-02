@@ -8,6 +8,7 @@ import * as assert from 'assert';
 import {THREE} from '../src/three-author';
 import {auditSceneForLowering, sceneToGLB} from '../src/three-convert';
 import {parseGLB} from '../src/glb-utils';
+import {registerPluginLoader} from '../src/plugin';
 import {
   bookmarksPlugin,
   bookmarkToOrbitPose,
@@ -344,5 +345,151 @@ function makeViewer(gltf?: any): any {
   }
 }
 
-console.log(`Bookmarks tests: ${passed} passed, ${failed} failed.`);
-assert.strictEqual(failed, 0);
+// 5. Lazy walkthrough plugin loading: registerPluginLoader, sibling script fallback, cross-origin guard, preventDefault
+async function runLazyLoadTests(): Promise<void> {
+  const flushMicrotasks = () => new Promise<void>((r) => setTimeout(r, 0));
+  const origDoc = (globalThis as any).document;
+  const origWin = (globalThis as any).window;
+  const origLoc = (globalThis as any).location;
+  const gltf = {
+    scenes: [{
+      extras: {
+        threeLive: {
+          bookmarks: [
+            {name: 'Ext', mode: 'orbit', eye: [0, 2, 10], target: [0, 2, 0]},
+            {name: 'Inside', mode: 'walk', eye: [1, 1.4, 2], target: [1, 1.4, -2]},
+          ],
+        },
+      },
+    }],
+  };
+
+  try {
+    const docEl = makeEl('document');
+    const winEl = makeEl('window');
+    const headEl = makeEl('head');
+    const bodyEl = makeEl('body');
+    const scripts: any[] = [];
+    docEl.head = headEl;
+    docEl.body = bodyEl;
+    docEl.activeElement = bodyEl;
+    docEl.scripts = scripts;
+    docEl.createElement = (t: string) => makeEl(t);
+    (globalThis as any).document = docEl;
+    (globalThis as any).window = winEl;
+    (globalThis as any).location = {origin: 'https://example.com', href: 'https://example.com/studio/'};
+
+    // 5a. registerPluginLoader: deduplicates concurrent calls, fails & clears cache, then retries & transitions
+    let loaderCalls = 0;
+    let shouldFail = true;
+    const host1 = makeEl('three-live') as BookmarksHostElement;
+    host1.viewer = makeViewer(gltf);
+    let wtLoaded = false;
+    let appliedPose: any = null;
+    registerPluginLoader('walkthrough', async () => {
+      loaderCalls++;
+      await flushMicrotasks();
+      if (shouldFail) throw new Error('network error');
+      wtLoaded = true;
+      host1.walkthroughController = {
+        getMode: () => 'orbit',
+        setNavigationMode: () => {},
+        goToPose: (p: any) => {
+          appliedPose = p;
+          return true;
+        },
+      };
+    });
+    bookmarksPlugin.onElementConnected!(host1);
+    host1.goToBookmark!('Inside');
+    host1.goToBookmark!('Inside');
+    await flushMicrotasks();
+    await flushMicrotasks();
+    check(loaderCalls === 1, `concurrent lazy loads are deduplicated (calls=${loaderCalls})`);
+    check(!wtLoaded && appliedPose === null, 'failed lazy load leaves walkthrough unloaded');
+    shouldFail = false;
+    host1.goToBookmark!('Inside');
+    await flushMicrotasks();
+    await flushMicrotasks();
+    check(loaderCalls === 2 && wtLoaded, 'failed loader cache clears so retry invokes loader again');
+    check(
+      appliedPose !== null && appliedPose.eye[0] === 1 && host1.bookmarksController!.getActiveBookmark()?.name === 'Inside',
+      'registerPluginLoader resolves walkthrough and flushes pending walk bookmark',
+    );
+    bookmarksPlugin.onElementDisconnected!(host1);
+
+    // 5b. preventDefault() on three-live-load-plugin suppresses registerPluginLoader & script injection
+    let preventedCalls = 0;
+    registerPluginLoader('walkthrough', async () => {
+      preventedCalls++;
+    });
+    const host2 = makeEl('three-live') as BookmarksHostElement;
+    host2.viewer = makeViewer(gltf);
+    host2.addEventListener('three-live-load-plugin', (e: any) => e.preventDefault());
+    bookmarksPlugin.onElementConnected!(host2);
+    host2.goToBookmark!('Inside');
+    await flushMicrotasks();
+    check(preventedCalls === 0 && headEl.children.length === 0, 'preventDefault() skips default loader and script injection');
+    bookmarksPlugin.onElementDisconnected!(host2);
+    registerPluginLoader('walkthrough', null);
+
+    // 5c. Cross-origin sibling script is blocked when remote_content capability is not granted
+    scripts.length = 0;
+    scripts.push({src: 'https://cdn.other.test/dist/three-live-bookmarks.min.js'});
+    const host3 = makeEl('three-live') as BookmarksHostElement;
+    host3.viewer = makeViewer(gltf);
+    bookmarksPlugin.onElementConnected!(host3);
+    host3.goToBookmark!('Inside');
+    await flushMicrotasks();
+    check(headEl.children.length === 0, 'cross-origin sibling plugin script blocked without remote_content capability');
+    bookmarksPlugin.onElementDisconnected!(host3);
+
+    // 5d. Same-origin sibling script fallback injects three-live-walkthrough.min.js and flushes on onload
+    scripts.length = 0;
+    scripts.push({src: 'https://example.com/dist/three-live-bookmarks.min.js'});
+    const host4 = makeEl('three-live') as BookmarksHostElement;
+    host4.viewer = makeViewer(gltf);
+    let siblingPose: any = null;
+    bookmarksPlugin.onElementConnected!(host4);
+    host4.goToBookmark!('Inside');
+    await flushMicrotasks();
+    check(
+      headEl.children.length === 1 && headEl.children[0].src === 'https://example.com/dist/three-live-walkthrough.min.js',
+      `sibling fallback injects same-origin walkthrough bundle (got ${headEl.children[0]?.src})`,
+    );
+    host4.walkthroughController = {
+      getMode: () => 'orbit',
+      setNavigationMode: () => {},
+      goToPose: (p: any) => {
+        siblingPose = p;
+        return true;
+      },
+    };
+    headEl.children[0].onload?.();
+    await flushMicrotasks();
+    check(
+      siblingPose !== null && siblingPose.eye[0] === 1 && host4.bookmarksController!.getActiveBookmark()?.name === 'Inside',
+      'sibling script onload flushes pending walk bookmark',
+    );
+    bookmarksPlugin.onElementDisconnected!(host4);
+  } finally {
+    registerPluginLoader('walkthrough', null);
+    if (origDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = origDoc;
+    if (origWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = origWin;
+    if (origLoc === undefined) delete (globalThis as any).location;
+    else (globalThis as any).location = origLoc;
+  }
+}
+
+runLazyLoadTests().then(
+  () => {
+    console.log(`Bookmarks tests: ${passed} passed, ${failed} failed.`);
+    assert.strictEqual(failed, 0);
+  },
+  (err) => {
+    console.error('Bookmarks async test error:', err);
+    process.exit(1);
+  },
+);

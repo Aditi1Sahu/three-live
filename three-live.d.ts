@@ -530,6 +530,10 @@ export {
   type WalkthroughRayHit,
 } from './three-live/src/plugins/walkthrough';
 export {
+  loadPlugin,
+  registerPluginLoader,
+} from './three-live/src/plugin';
+export {
   BookmarksController,
   bookmarksPlugin,
   bookmarkToOrbitPose,

@@ -3170,7 +3170,7 @@ function reportSizes() {
     {name: 'three-live-interactivity.min.js', budgetKb: '16', noMangleBudgetKb: '17', noTerserBudgetKb: '17'},
     {name: 'three-live-extra-model.min.js', budgetKb: '6'},
     {name: 'three-live-layers.min.js', budgetKb: '9'},
-    {name: 'three-live-bookmarks.min.js', budgetKb: '6'},
+    {name: 'three-live-bookmarks.min.js', budgetKb: '7'},
     {name: 'three-live-robotics.min.js', budgetKb: '24', noTerserBudgetKb: '25'},
     {name: 'three-live-section.min.js', budgetKb: '4'},
     {name: 'three-live-explode.min.js', budgetKb: '12'},
